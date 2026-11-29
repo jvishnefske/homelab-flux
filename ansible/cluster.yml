@@ -95,6 +95,14 @@
       - name: prometheus-scrape
         env: { token: ADMIN_METRICS_TOKEN }
         restarts: [prometheus]
+      # equus-express (apps/vishnefske/express.yaml, EXPRESS.md): not enabled;
+      # skipped until secrets.env has its keys.
+      - name: express
+        if_env: EXPRESS_OIDC_SECRET
+        env:
+          EQUUS_PKCS11_PIN: EXPRESS_PKCS11_PIN
+          EQUUS_OIDC_CLIENT_SECRET: EXPRESS_OIDC_SECRET
+        restarts: [express]
 
     # Owned by `sudo edge-ca` on the Wyse: only verified here, never written.
     external_secrets:
@@ -116,7 +124,9 @@
       ansible.builtin.include_tasks: tasks/secret.yml
       loop: "{{ secrets }}"
       loop_control: { label: "{{ item.name }}" }
-      when: item.if_file is not defined or (secrets_dir ~ '/' ~ item.if_file) is file
+      when:
+        - item.if_file is not defined or (secrets_dir ~ '/' ~ item.if_file) is file
+        - item.if_env is not defined or item.if_env in senv
 
     - name: Restart deployments whose Secrets changed
       kubernetes.core.k8s:
@@ -270,3 +280,88 @@
             argv: "{{ kcadm + ['update', 'identity-provider/instances/google', '-r', 'vishnefske'] + google_idp + kcadm_cfg }}"
           no_log: "{{ not show_secrets | bool }}"
           when: not ansible_check_mode and google_idp_get.rc == 0
+
+    # equus-express's OIDC client (apps/vishnefske/express.yaml): confidential,
+    # standard flow (PKCE either way), redirect <public url>/auth/callback, and
+    # a `groups` claim for the policy's `group:` rules. Created once; the
+    # secret and redirect are re-applied on every run.
+    - name: Keycloak express client
+      when: senv.EXPRESS_OIDC_SECRET is defined
+      environment: { KUBECONFIG: "{{ kubeconfig }}" }
+      vars:
+        express_url: "https://express.{{ senv.SITE_HOST }}"
+        express_client:
+          - -s
+          - clientId=express
+          - -s
+          - enabled=true
+          - -s
+          - protocol=openid-connect
+          - -s
+          - publicClient=false
+          - -s
+          - standardFlowEnabled=true
+          - -s
+          - directAccessGrantsEnabled=false
+          - -s
+          - secret={{ senv.EXPRESS_OIDC_SECRET }}
+          - -s
+          - 'redirectUris=["{{ express_url }}/auth/callback"]'
+          - -s
+          - 'webOrigins=["{{ express_url }}"]'
+          - -s
+          - attributes."pkce.code.challenge.method"=S256
+      block:
+        - name: Keycloak express client (lookup)
+          ansible.builtin.command:
+            argv: "{{ kcadm + ['get', 'clients', '-r', 'vishnefske', '-q', 'clientId=express', '--fields', 'id'] + kcadm_cfg }}"
+          check_mode: false
+          changed_when: false
+          register: express_get
+
+        - name: Keycloak express client id
+          ansible.builtin.set_fact:
+            express_id: "{{ (express_get.stdout | from_json | first | default({})).id | default('') }}"
+
+        - name: Keycloak express client (would be added)
+          ansible.builtin.debug:
+            msg: realm vishnefske has no `express` client
+          changed_when: true
+          when: ansible_check_mode and express_id == ''
+
+        - name: Keycloak express client (create)
+          ansible.builtin.command:
+            argv: "{{ kcadm + ['create', 'clients', '-r', 'vishnefske'] + express_client + kcadm_cfg }}"
+          no_log: "{{ not show_secrets | bool }}"
+          when: not ansible_check_mode and express_id == ''
+
+        # The secret is masked when read back: re-apply it (and the redirect).
+        - name: Keycloak express client (update)
+          ansible.builtin.command:
+            argv: "{{ kcadm + ['update', 'clients/' ~ express_id, '-r', 'vishnefske'] + express_client + kcadm_cfg }}"
+          no_log: "{{ not show_secrets | bool }}"
+          when: not ansible_check_mode and express_id != ''
+
+        - name: Keycloak express client (id after create)
+          ansible.builtin.command:
+            argv: "{{ kcadm + ['get', 'clients', '-r', 'vishnefske', '-q', 'clientId=express', '--fields', 'id'] + kcadm_cfg }}"
+          check_mode: false
+          changed_when: false
+          register: express_get2
+          when: not ansible_check_mode
+
+        - name: Keycloak express groups mapper (lookup)
+          ansible.builtin.command:
+            argv: "{{ kcadm + ['get', 'clients/' ~ (express_get2.stdout | from_json | first).id ~ '/protocol-mappers/models', '-r', 'vishnefske', '--fields', 'name'] + kcadm_cfg }}"
+          changed_when: false
+          register: express_mappers
+          when: not ansible_check_mode
+
+        - name: Keycloak express groups mapper
+          ansible.builtin.command:
+            argv: "{{ kcadm + ['create', 'clients/' ~ (express_get2.stdout | from_json | first).id ~ '/protocol-mappers/models', '-r', 'vishnefske',
+                     '-s', 'name=groups', '-s', 'protocol=openid-connect', '-s', 'protocolMapper=oidc-group-membership-mapper',
+                     '-s', 'config.\"claim.name\"=groups', '-s', 'config.\"full.path\"=false',
+                     '-s', 'config.\"id.token.claim\"=true', '-s', 'config.\"access.token.claim\"=true',
+                     '-s', 'config.\"userinfo.token.claim\"=true'] + kcadm_cfg }}"
+          when: not ansible_check_mode and 'groups' not in (express_mappers.stdout | from_json | map(attribute='name') | list)

@@ -1,0 +1,186 @@
+# NOT ENABLED: not in kustomization.yaml. It waits for a TPM signer broker
+# (EXPRESS.md, ADMIN-TPM.md): equus-express is internet-facing, and a pod
+# with /dev/tpmrm0 holds the whole TPM, the edge CA's keys included.
+#
+# https://express.${SITE_HOST} -> equus-express (github.com/jvishnefske/
+# equusferusExpress): one TLS port for devices (client certificates from the
+# edge CA), people (Keycloak OIDC) and tools (bearer JWTs). See EXPRESS.md.
+#
+# TLS passthrough: Traefik routes the stream by SNI and never terminates it,
+# so the mTLS handshake is between the device and equus-express, which owns
+# the certificate (Let's Encrypt, below) and asks for a client certificate
+# chaining to the edge CA (the same CA as pubsub, rooted in the Wyse TPM).
+# A connection without one goes on to OIDC.
+#
+# Keys (RemoteSubtle, CSRs): in the Wyse's TPM through the broker, once it
+# exists; the pod never gets the device node. The device registry lives in
+# /persist/express on the Wyse (made once, EXPRESS.md).
+#
+# Secrets: `express` (EQUUS_PKCS11_PIN, EQUUS_OIDC_CLIENT_SECRET) from
+# ansible/cluster.yml; `pubsub-tls` (its ca.crt only) from `sudo edge-ca`.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: express
+spec:
+  secretName: express-tls
+  dnsNames: ["express.${SITE_HOST}"]
+  issuerRef: { name: letsencrypt, kind: ClusterIssuer }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: express-policy
+data:
+  # No grant, no access; a deny always wins. `device:<cn>` is an edge-CA
+  # certificate's common name (`sudo edge-ca issue <id>`), `group:` a
+  # Keycloak group (the client's `groups` claim).
+  policy.toml: |
+    [[grant]]
+    who = ["group:express-admins"]
+    roles = ["admin", "keys-admin"]
+    key_sign = ["slot-*"]
+    zenoh_put = ["**"]
+    zenoh_sub = ["**"]
+    zenoh_get = ["**"]
+    ros_publish = ["**"]
+    ros_subscribe = ["**"]
+    ros_call = ["**"]
+
+    # Every edge device: the device API and its own corner of Zenoh.
+    [[grant]]
+    who = ["device:*"]
+    roles = ["device"]
+    # The doubled dollar is Flux's escape (postBuild substitution): the
+    # policy gets the device variable, the caller's certificate CN.
+    zenoh_put = ["devices/$${device}/**"]
+    zenoh_sub = ["devices/$${device}/cmd/**"]
+
+    [[grant]]
+    who = ["*"]
+    zenoh_sub = ["public/**"]
+
+    [[deny]]
+    who = ["*"]
+    zenoh_put = ["@/**", "secret/**"]
+    zenoh_sub = ["@/**", "secret/**"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: express
+spec:
+  replicas: 1
+  # One TPM, one token store: never two pods on it.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: express }
+  template:
+    metadata:
+      labels: { app: express }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: wyse }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: express
+          image: ghcr.io/jvishnefske/equusferusexpress:2026.11.29.060053@sha256:3494cdb80b095d112fd9b2181c31ffd86d8e45bab28753dacbefcd340b942412
+          ports:
+            - { name: https, containerPort: 8443 }
+          env:
+            - { name: EQUUS_TLS_CERT, value: /run/express/tls/tls.crt }
+            - { name: EQUUS_TLS_KEY, value: /run/express/tls/tls.key }
+            - { name: EQUUS_CLIENT_CA, value: /run/express/device-ca/ca.crt }
+            - { name: EQUUS_POLICY, value: /etc/express/policy.toml }
+            - { name: EQUUS_PUBLIC_URL, value: "https://express.${SITE_HOST}" }
+            - { name: EQUUS_OIDC_ISSUER, value: "https://auth.${SITE_HOST}/realms/vishnefske" }
+            - { name: EQUUS_OIDC_CLIENT_ID, value: express }
+            - { name: EQUUS_OIDC_SCOPES, value: "openid profile email" }
+            - name: EQUUS_OIDC_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: express, key: EQUUS_OIDC_CLIENT_SECRET } }
+            # KEY BACKEND, pending the broker (EXPRESS.md): the PKCS#11
+            # module that talks to it replaces this one, and its socket is
+            # mounted instead of any device. equus-express will not start
+            # without a token.
+            - { name: EQUUS_PKCS11_MODULE, value: /usr/lib/pkcs11/libtpm2_pkcs11.so }
+            - { name: EQUUS_PKCS11_TOKEN, value: express }
+            - { name: EQUUS_PKCS11_PIN_FILE, value: /run/express/secret/EQUUS_PKCS11_PIN }
+          readinessProbe:
+            httpGet: { path: /health, port: https, scheme: HTTPS }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: https, scheme: HTTPS }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          volumeMounts:
+            - { name: state, mountPath: /var/lib/equus-express }
+            - { name: tls, mountPath: /run/express/tls, readOnly: true }
+            - { name: device-ca, mountPath: /run/express/device-ca, readOnly: true }
+            - { name: secret, mountPath: /run/express/secret, readOnly: true }
+            - { name: policy, mountPath: /etc/express, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { memory: 256Mi }
+      volumes:
+        # The device registry, on the Wyse's persistent disk (its root is a
+        # tmpfs).
+        - name: state
+          hostPath: { path: /persist/express, type: Directory }
+        - name: tls
+          secret: { secretName: express-tls }
+        - name: device-ca
+          secret:
+            secretName: pubsub-tls
+            items: [{ key: ca.crt, path: ca.crt }]
+        - name: secret
+          secret:
+            secretName: express
+            items: [{ key: EQUUS_PKCS11_PIN, path: EQUUS_PKCS11_PIN }]
+        - name: policy
+          configMap: { name: express-policy }
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: express
+spec:
+  selector: { app: express }
+  ports: [{ name: https, port: 8443, targetPort: https }]
+---
+# SNI passthrough: Traefik reads only the ClientHello's server name. The
+# HTTP-01 challenge for express-tls still arrives on :80 (cert-manager's
+# solver Ingress), which this route does not touch.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: express
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: HostSNI(`express.${SITE_HOST}`)
+      services: [{ name: express, port: 8443 }]
+  tls:
+    passthrough: true
+---
+# Only the TLS port; every connection on it still needs a client certificate
+# or an OIDC login.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: express
+spec:
+  podSelector:
+    matchLabels: { app: express }
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{ port: 8443, protocol: TCP }]
