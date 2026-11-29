@@ -13,8 +13,9 @@ ansible-playbook cluster.yml                  # converge
 
 It targets `~/.kube/homelab.yaml` unless `KUBECONFIG` is set, rolls the
 Deployments that use a Secret it changed (`-e restart=false` to skip), checks
-that the edge-ca Secrets (`pubsub-tls`, `pubsub-users`) exist, and registers
-Gitea's Keycloak login source if it's missing. Values never reach the log
+that the edge-ca Secrets (`pubsub-tls`, `pubsub-users`) exist, registers
+Gitea's Keycloak login source if it's missing, and configures Keycloak's
+Google identity provider when the Google keys are set. Values never reach the log
 unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 `ansible` package) and the `kubernetes` Python library
 (`sudo apt install python3-kubernetes`).
@@ -33,6 +34,7 @@ unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 | `grafana` | vishnefske | `GF_SECURITY_ADMIN_PASSWORD` (break-glass), `GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET` (Keycloak client `grafana`) | grafana |
 | `artifactory` | vishnefske | `admin-password`, `bootstrap-creds`, `master-key`, `join-key`, `db-{user,password,url}`; generated in-cluster by the `artifactory-secrets` Job (not in `secrets.env`); `just artifactory-password` | artifactory (JCR) |
 | `prometheus-scrape` | vishnefske | `token` (same value as admin's `METRICS_TOKEN`) | prometheus |
+| `express` | vishnefske | `EQUUS_PKCS11_PIN`, `EQUUS_OIDC_CLIENT_SECRET` (Keycloak client `express`, made by the playbook); from `EXPRESS_PKCS11_PIN` and `EXPRESS_OIDC_SECRET`, skipped until they are set | equus-express (not enabled, `EXPRESS.md`) |
 
 ## One-time setup after the first start
 
@@ -52,5 +54,15 @@ unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
   `vishnefske` realm with redirect URI `https://timer.<SITE_HOST>/auth/callback`.
   Put its secret in `secrets.env` as `OIDC_POMODORO_SECRET`. The owner user
   (`POMODORO_OWNER_EMAIL`) needs a verified email address in Keycloak.
+- **Sign in with Google** (Keycloak identity provider `google` in the
+  `vishnefske` realm, so every app behind Keycloak gets it): done by the
+  playbook when `secrets.env` has `GOOGLE_OAUTH_CLIENT_ID` and
+  `GOOGLE_OAUTH_CLIENT_SECRET` (skipped otherwise; a separate OAuth client
+  from pomodoro's `GOOGLE_CLIENT_*` is fine). It creates the provider
+  if missing and re-applies the values on every run, so a rotated secret is
+  picked up. That update step always reports `changed`, and `--check` can't
+  see a stale secret (Keycloak masks it). In Google Cloud Console, add the authorized redirect URI
+  `https://auth.vishnefske.com/realms/vishnefske/broker/google/endpoint`.
+  These keys live only in Keycloak, not in a Kubernetes Secret.
 - **Keycloak users**: the realm is imported without users; create them in the
   admin console. The first account to log in to Gerrit becomes its administrator.
