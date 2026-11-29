@@ -21,6 +21,9 @@
     ns: vishnefske
     restart: true
     show_secrets: false
+    # kcadm inside deploy/keycloak (its root filesystem is read-only; /tmp is an emptyDir).
+    kcadm: [kubectl, -n, "{{ ns }}", exec, deploy/keycloak, --, /opt/keycloak/bin/kcadm.sh]
+    kcadm_cfg: [--config, /tmp/kcadm.config]
 
     env_lines: "{{ lookup('file', secrets_dir ~ '/secrets.env').splitlines() | reject('match', '^\\s*(#|$)') | list }}"
     senv: "{{ dict(env_lines | map('regex_replace', '^([^=]*)=.*$', '\\1') | zip(env_lines | map('regex_replace', '^[^=]*=', ''))) }}"
@@ -193,3 +196,77 @@
       environment: { KUBECONFIG: "{{ kubeconfig }}" }
       no_log: "{{ not show_secrets | bool }}"
       when: not ansible_check_mode and 'keycloak' not in gitea_sources
+
+    # kcadm in the running Keycloak (deploy/keycloak): the root filesystem is
+    # read-only, so its login lives in /tmp (an emptyDir).
+    - name: Keycloak admin (kcadm)
+      environment: { KUBECONFIG: "{{ kubeconfig }}" }
+      block:
+        # The restart task above may have just rolled Keycloak (Recreate).
+        - name: Wait for Keycloak
+          ansible.builtin.command: kubectl -n {{ ns }} rollout status deploy/keycloak --timeout=5m
+          check_mode: false
+          changed_when: false
+
+        # Uses the bootstrap admin: if that account is ever deleted or its
+        # password changed in the console, this login fails.
+        - name: Keycloak admin login (kcadm)
+          ansible.builtin.command:
+            argv: "{{ kcadm + ['config', 'credentials'] + kcadm_cfg + ['--server', 'http://localhost:8080', '--realm', 'master', '--user', senv.KC_BOOTSTRAP_ADMIN_USERNAME, '--password', senv.KC_BOOTSTRAP_ADMIN_PASSWORD] }}"
+          check_mode: false
+          changed_when: false
+          no_log: true
+
+    # Google as an identity provider in the vishnefske realm ("Sign in with
+    # Google" for every app behind Keycloak). Keycloak only imports the realm
+    # JSON on first start, so this goes through kcadm in the running pod.
+    # Google Console redirect URI:
+    #   https://auth.<SITE_HOST>/realms/vishnefske/broker/google/endpoint
+    - name: Keycloak Google identity provider
+      when:
+        - senv.GOOGLE_OAUTH_CLIENT_ID | default('') | length > 0
+        - senv.GOOGLE_OAUTH_CLIENT_SECRET | default('') | length > 0
+      environment: { KUBECONFIG: "{{ kubeconfig }}" }
+      vars:
+        google_idp:
+          - -s
+          - alias=google
+          - -s
+          - providerId=google
+          - -s
+          - enabled=true
+          - -s
+          - config.clientId={{ senv.GOOGLE_OAUTH_CLIENT_ID }}
+          - -s
+          - config.clientSecret={{ senv.GOOGLE_OAUTH_CLIENT_SECRET }}
+          - -s
+          - config.syncMode=IMPORT
+      block:
+        - name: Keycloak Google identity provider (lookup)
+          ansible.builtin.command:
+            argv: "{{ kcadm + ['get', 'identity-provider/instances/google', '-r', 'vishnefske', '--fields', 'alias'] + kcadm_cfg }}"
+          check_mode: false
+          changed_when: false
+          # Only "not found" means missing; any other error (exec, auth) fails.
+          failed_when: google_idp_get.rc != 0 and 'not found' not in (google_idp_get.stderr | lower)
+          register: google_idp_get
+
+        - name: Keycloak Google identity provider (would be added)
+          ansible.builtin.debug:
+            msg: realm vishnefske has no `google` identity provider
+          changed_when: true
+          when: ansible_check_mode and google_idp_get.rc != 0
+
+        - name: Keycloak Google identity provider (create)
+          ansible.builtin.command:
+            argv: "{{ kcadm + ['create', 'identity-provider/instances', '-r', 'vishnefske'] + google_idp + kcadm_cfg }}"
+          no_log: "{{ not show_secrets | bool }}"
+          when: not ansible_check_mode and google_idp_get.rc != 0
+
+        # Keycloak masks the stored secret, so there is nothing to diff
+        # against: always push the current values (applies a rotated secret).
+        - name: Keycloak Google identity provider (update)
+          ansible.builtin.command:
+            argv: "{{ kcadm + ['update', 'identity-provider/instances/google', '-r', 'vishnefske'] + google_idp + kcadm_cfg }}"
+          no_log: "{{ not show_secrets | bool }}"
+          when: not ansible_check_mode and google_idp_get.rc == 0
