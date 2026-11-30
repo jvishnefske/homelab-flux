@@ -1,0 +1,19 @@
+# The manifests as a signed OCI artifact, pushed by .github/workflows/publish.yml
+# on every merge to main. Applied only if cosign-signed by that workflow on
+# main. Moves into flux-system/gotk-sync.yaml when the Kustomizations switch
+# to it from GitRepository/flux-system.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  interval: 1m
+  url: oci://ghcr.io/jvishnefske/homelab-flux-manifests
+  ref:
+    tag: main
+  verify:
+    provider: cosign
+    matchOIDCIdentity:
+      - issuer: ^https://token\.actions\.githubusercontent\.com$
+        subject: ^https://github\.com/jvishnefske/homelab-flux/\.github/workflows/publish\.yml@refs/heads/main$
