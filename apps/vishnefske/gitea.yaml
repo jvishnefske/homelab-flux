@@ -29,7 +29,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: gitea
-          image: vishnefske/gitea
+          image: vishnefske/gitea:set-in-kustomization
           imagePullPolicy: Never
           env:
             - { name: GITEA__default__RUN_USER, value: app }

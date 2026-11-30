@@ -39,7 +39,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: admin
-          image: vishnefske/admin
+          image: vishnefske/admin:set-in-kustomization
           imagePullPolicy: Never
           env:
             - { name: PUBLIC_URL, value: "https://admin.${SITE_HOST}" }
