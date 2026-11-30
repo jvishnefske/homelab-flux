@@ -51,9 +51,8 @@ branch -> PR -> validate (required) -> automerge -> main
   (keyless, the workflow's GitHub OIDC identity) and `flux tag artifact
   … --tag main`. The package is public, so the cluster pulls it without
   credentials. `just publish-status` shows what Flux has.
-- **Flux** (once the switch from `GitRepository/flux-system` is done; until
-  then it still clones `main`) follows `:main` through
-  `OCIRepository/flux-system` and only
+- **Flux** follows `:main` through `OCIRepository/flux-system`
+  (`clusters/homelab/flux-system/gotk-sync.yaml`, polled every minute) and only
   applies an artifact signed by
   `.github/workflows/publish.yml@refs/heads/main` of this repo. Anything
   signed by another branch, another workflow or not at all fails
