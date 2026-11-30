@@ -25,7 +25,8 @@ import sys
 import yaml
 
 DISABLED = "kustomize.toolkit.fluxcd.io/substitute"
-VAR = re.compile(r"(\$?)\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[=-]([^}]*))?\}")
+VAR = re.compile(r"(\$?)\$\{([A-Za-z_]\w*)(?::?[=-]([^}]*))?\}", re.ASCII)
+KUSTOMIZATION_FILES = ("kustomization.yaml", "kustomization.yml", "Kustomization")
 
 
 def yaml_files(d):
@@ -53,12 +54,16 @@ def is_object_file(path):
     return bool(docs) and all(isinstance(d, dict) and "apiVersion" in d and "kind" in d for d in docs)
 
 
+def has_kustomization(d):
+    return any(os.path.exists(os.path.join(d, k)) for k in KUSTOMIZATION_FILES)
+
+
 def resources(d):
     out = []
     for e in sorted(os.listdir(d)):
         p = os.path.join(d, e)
         if os.path.isdir(p):
-            if any(os.path.exists(os.path.join(p, k)) for k in ("kustomization.yaml", "kustomization.yml", "Kustomization")):
+            if has_kustomization(p):
                 out.append(e)
             else:
                 out += [os.path.join(e, r) for r in resources(p)]
@@ -68,14 +73,14 @@ def resources(d):
 
 
 def generate(d):
-    if any(os.path.exists(os.path.join(d, k)) for k in ("kustomization.yaml", "kustomization.yml", "Kustomization")):
+    if has_kustomization(d):
         return
     k = {"apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization", "resources": resources(d)}
-    with open(os.path.join(d, "kustomization.yaml"), "w") as f:
+    with open(os.path.join(d, KUSTOMIZATION_FILES[0]), "w") as f:
         yaml.safe_dump(k, f)
 
 
-def subst(vars_file):
+def read_vars(vars_file):
     variables = {}
     with open(vars_file) as f:
         for line in f:
@@ -83,7 +88,11 @@ def subst(vars_file):
             if line and not line.startswith("#"):
                 key, _, value = line.partition("=")
                 variables[key] = value
-    missing = set()
+    return variables
+
+
+def replacer(variables, missing):
+    """The re.sub callback for VAR; undefined names without a default go in missing."""
 
     def repl(m):
         if m.group(1):  # $${VAR}: escaped, a literal ${VAR}
@@ -96,6 +105,12 @@ def subst(vars_file):
         missing.add(name)
         return ""
 
+    return repl
+
+
+def subst(vars_file):
+    missing = set()
+    repl = replacer(read_vars(vars_file), missing)
     docs = []
     for doc in yaml.safe_load_all(sys.stdin):
         if not doc:

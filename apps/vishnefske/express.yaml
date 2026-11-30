@@ -80,6 +80,8 @@ spec:
       labels: { app: express }
     spec:
       nodeSelector: { kubernetes.io/hostname: wyse }
+      # It never talks to the Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -127,8 +129,8 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           resources:
-            requests: { cpu: 20m, memory: 32Mi }
-            limits: { memory: 256Mi }
+            requests: { cpu: 20m, memory: 32Mi, ephemeral-storage: 16Mi }
+            limits: { memory: 256Mi, ephemeral-storage: 64Mi }
       volumes:
         # The device registry, on the Wyse's persistent disk (its root is a
         # tmpfs).

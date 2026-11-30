@@ -22,14 +22,14 @@ catalog='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}
 status=0
 while IFS=$'\t' read -r name path sub; do
   dir="$work/src/${path#./}"
-  echo "== $name: $path$([ "$sub" = 1 ] && echo ' (substituted)')"
-  if [ ! -d "$dir" ]; then
+  echo "== $name: $path$([[ "$sub" = 1 ]] && echo ' (substituted)')"
+  if [[ ! -d "$dir" ]]; then
     echo "   missing path $path"; status=1; continue
   fi
   $subst generate "$dir"
   out="$work/$name.yaml"
   if ! kustomize build "$dir" > "$out.raw"; then status=1; continue; fi
-  if [ "$sub" = 1 ]; then
+  if [[ "$sub" = 1 ]]; then
     $subst subst "$repo/scripts/ci-cluster-vars.env" < "$out.raw" > "$out" || { status=1; continue; }
   else
     cp "$out.raw" "$out"
