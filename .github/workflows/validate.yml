@@ -18,6 +18,7 @@ jobs:
       - name: Install tools
         run: |
           pip install pyyaml==6.0.4 ansible-core==2.21.6
+          ansible-galaxy collection install -r ansible/requirements.yml
           bin=$HOME/.local/bin; mkdir -p "$bin"; cd "$(mktemp -d)"
           curl -fsSLo kustomize.tgz https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz
           curl -fsSLo kubeconform.tgz https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
