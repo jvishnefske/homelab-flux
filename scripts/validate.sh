@@ -3,7 +3,7 @@
 # clusters/homelab applies, substitute placeholder cluster-vars the way Flux
 # does, and check the objects against the Kubernetes and CRD schemas. Then a
 # syntax check of the Ansible playbook. Needs kustomize, kubeconform, python3
-# with PyYAML and ansible-playbook on PATH.
+# with PyYAML and ansible-playbook (with ansible/requirements.yml) on PATH.
 #
 #   scripts/validate.sh            # from anywhere in the checkout
 set -euo pipefail
