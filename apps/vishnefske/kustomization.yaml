@@ -16,6 +16,7 @@ resources:
   - admin-secrets.yaml
   - monitoring.yaml
   - artifactory.yaml
+  - mesh
 # TPM signing for board enrolment (ADMIN-TPM.md).
 components: [admin-tpm]
 # Grafana's provisioned dashboards. Names are fixed (no hash suffix) so the

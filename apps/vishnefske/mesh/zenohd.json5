@@ -75,10 +75,10 @@
       // The *-UNENROLLED placeholders keep each list non-empty (zenohd needs
       // that) and can never be issued: edge-ca ids are [a-z0-9-] only.
       { id: "kd240", link_protocols: ["tls"], cert_common_names: [
-        "kd240-UNENROLLED",
+        "kd240-f08c355fb89b0323",
       ] },
       { id: "tool", link_protocols: ["tls"], cert_common_names: [
-        "tool-UNENROLLED",
+        "tool-19cf3637",
       ] },
       { id: "browser", link_protocols: ["ws"] },
     ],

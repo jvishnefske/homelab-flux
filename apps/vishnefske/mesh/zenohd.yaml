@@ -30,8 +30,11 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: zenohd
-          image: localhost/mw/zenohd
-          imagePullPolicy: Never
+          # The public zenohd 1.10.1 (the version check.sh passed), pinned by
+          # digest; run directly, not through the image's entrypoint script.
+          image: eclipse/zenoh@sha256:23aa45584975e623c0a52ff086099d9b8fd7628f0dab9ae87b1c159480f2eaf9
+          imagePullPolicy: IfNotPresent
+          command: ["/zenohd"]
           args: ["-c", "/etc/mesh/conf/zenohd.json5"]
           env: [{ name: RUST_LOG, value: info }]
           ports:
@@ -54,7 +57,7 @@ spec:
         - name: config
           configMap: { name: mesh-zenohd }      # hashed by the generator
         - name: tls
-          secret: { secretName: zenohd-tls, defaultMode: 0440 }   # ca, cert, key (edge-ca)
+          secret: { secretName: zenohd-tls, defaultMode: 0440 }   # ca, cert, key (the SoftHSM mesh CA, MESH.md)
         - name: tmp
           emptyDir: { sizeLimit: 16Mi }
 ---

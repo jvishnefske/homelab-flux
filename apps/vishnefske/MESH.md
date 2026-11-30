@@ -16,65 +16,68 @@ and forwards plain ws to port 8000. zenohd accepts any request path there,
 so no prefix stripping is needed. `/zenoh` on the same host belongs to the
 release channel's router (`updates.yaml`).
 
-## Status: committed, not enabled
+## Status: enabled
 
-`mesh/` builds on its own (`kustomize build apps/vishnefske/mesh`), but
-nothing references it yet. Enabling it takes one change, which deploys on
-push. Make it in this order:
+`mesh` is in `kustomization.yaml`, so Flux deploys the router. It runs
+the public `eclipse/zenoh` 1.10.1 image (the version `check.sh` passed),
+pinned by digest and started as `/zenohd` directly. It does not depend on
+the updates channel or on a preloaded `localhost/mw/zenohd` image. Before
+the pod can start, two things must be in place:
 
-1. Land the **updates channel** work (`updates.yaml`, plus the
-   `localhost/mw/zenohd` entry in this directory's `kustomization.yaml`
-   `images:`). Until then:
-   - main has no `images:` entry for `localhost/mw/zenohd`;
-   - the image itself is preloaded on the Wyse only by the NixOS config's
-     `middleware` input (`mwImages` in nixos-x86-squashfs), which is also
-     part of that work;
-   - `ws.yaml` uses the cert Secret `updates-tls` of its Ingress `updates`.
+1. The Secret `zenohd-tls` (see [Certificates](#certificates)). The
+   playbook (`ansible/cluster.yml` `external_secrets`) fails until it
+   exists, and the pod waits on it.
+2. The DNS records (see [DNS](#dns)), including a LAN answer for
+   `mesh.updates.<SITE_HOST>`, because boards on the LAN dial that name.
 
-   If the updates work lands first, drop the `images:` hunk from the
-   enable patch, because the entry is already there.
-2. On the Wyse, create the Zenoh CA and `zenohd-tls` (see
-   [Certificates](#certificates)).
-3. Add the DNS records (see [DNS](#dns)).
-4. Enable: add `- mesh` to `kustomization.yaml`, and
-   `{ name: zenohd-tls, keys: [ca, cert, key] }` to `ansible/cluster.yml`
-   `external_secrets`. The playbook fails until the Secret exists.
-5. Later, when the web client is ready, uncomment `ws.yaml` in
-   `mesh/kustomization.yaml`.
+`ws.yaml` (the browser listener) stays commented out in
+`mesh/kustomization.yaml` until the web client is ready.
 
-Until `deploy-site.sh` has replaced `MIDDLEWARE_REV`, the pod sits in
-ErrImageNeverPull, which harms nothing else.
-
-**Pin the middleware input.** nixos-x86-squashfs's `middleware` input
-floats (`deploy-site.sh` runs `nix flake update middleware`), so the
-zenohd version, and with it the ACL's semantics, can move on any deploy.
-Pin it to a rev whose zenohd is the one `mesh/check.sh` passed with:
-
-```
-nix eval github:jvishnefske/middleware/<rev>#packages.x86_64-linux.zenohd.version   # "1.10.1"
-```
+To move to another zenohd, run `check.sh --acl` with it first: the ACL's
+semantics are zenohd's.
 
 ## Certificates
 
-The Zenoh CA is its **own** TPM key (label `zenoh-ca`), separate from the
-NATS CA, and only zenohd trusts it. NATS certs cannot connect. On the Wyse:
+The mesh CA is a **SoftHSM** token for now, made with middleware's
+`scripts/zenoh-pki.sh`. It is separate from the NATS CA; only zenohd
+trusts it, so NATS certs cannot connect. Its key is generated on the
+token and never leaves it: whoever holds the token directory and its PIN
+can issue mesh certificates, so keep both off this repo and backed up
+offline. On the operator's machine (in middleware, `MW_PKI_BIN` at its
+`mw-pki`):
 
 ```
-sudo edge-ca init-zenoh                                     # once: the Zenoh CA
-sudo edge-ca server mesh.updates.<SITE_HOST> --profile zenoh  # Secret zenohd-tls; restarts mesh-zenohd
-sudo edge-ca issue --ou kd240 <id> --csr board.csr --out board.crt   # CN kd240-<id>
-sudo edge-ca issue --ou tool  <id> --csr laptop.csr --out laptop.crt # CN tool-<id>
+scripts/zenoh-pki.sh token  <pki>                    # once: the token and the CA key
+scripts/zenoh-pki.sh ca     <pki>                    # <pki>/ca/ca.crt
+scripts/zenoh-pki.sh server <pki> router mesh.updates.<SITE_HOST>   # <pki>/router/{ca,cert,key}
+kubectl -n vishnefske create secret generic zenohd-tls \
+  --from-file=ca=<pki>/router/ca --from-file=cert=<pki>/router/cert --from-file=key=<pki>/router/key
+kubectl -n vishnefske rollout restart deploy/mesh-zenohd     # zenohd never reloads certs
 ```
 
-- The key never leaves the device: `issue` requires a CSR (EC P-256).
+Boards and tools:
+
+- **A board** makes its own key and CSR. `just provision` in middleware,
+  with `MW_ZENOH_ROUTER=tls/mesh.updates.<SITE_HOST>:443`, `MW_PKI_CA`,
+  `MW_PKI_KEY=mw-zenoh-ca` and the token's `env`, signs it through the
+  token as `kd240-<node id>` and installs it on the board over USB.
+- **A tool** (an operator's machine): `zenoh-pki.sh csr <pki> <name>` then
+  `zenoh-pki.sh client <pki> <name> tool-<id>`; its TLS dir is
+  `<pki>/<name>`.
 - Client certs carry the clientAuth EKU. The router's cert carries
   serverAuth and SAN `mesh.updates.<SITE_HOST>`, which must equal the host
   in the locator exactly.
-- zenohd never reloads certs. `server` restarts it.
-  `close_link_on_expiration` drops a link when its cert expires.
-- A client's TLS dir holds `ca` (the Zenoh CA), `cert` and `key`, with no
-  file extensions. That is the layout `mwctl --zenoh-tls-dir` and the
-  KD240 read.
+- `zenoh-pki.sh` names the CA `mw-zenoh-test-ca`. The name is only a
+  label; trust is in the key.
+- `close_link_on_expiration` drops a link when its cert expires. Client
+  and router certs last 365 days, the CA 730.
+- A client's TLS dir holds `ca`, `cert` and `key`, with no file
+  extensions. That is the layout `mwctl --zenoh-tls-dir` and the KD240's
+  `MW_ZENOH_TLS_DIR` read.
+
+The design's TPM CA on the Wyse (`edge-ca init-zenoh`) can replace this
+later: issue a new router cert, re-enrol the boards and tools, then swap
+the Secret.
 
 ## Enrolling and revoking (a PR)
 
@@ -85,7 +88,7 @@ the CN, and the ACL lists every CN:
   `mesh/zenohd.json5`, one per line. The new ConfigMap hash rolls the pod.
   The `*-UNENROLLED` placeholders may stay or go once a list has a real
   CN. A list must never be empty, because zenohd refuses to start. The
-  placeholders grant nothing in practice, because edge-ca can't issue
+  placeholders grant nothing in practice, because `mw-pki` can't issue
   them: ids are `[a-z0-9-]` only.
 - **Revoke:** remove the line. There is no CRL. A CA-valid cert whose CN is
   not listed still completes the TLS handshake, but every message is denied
@@ -103,8 +106,9 @@ the CN, and the ACL lists every CN:
   Without DNSSEC, CAA is a mitigation, not a guarantee.
 - `updates.<SITE_HOST>` already exists for the release channel.
 - The LAN has no hairpin NAT. A KD240 on the bench needs a split-horizon
-  entry for `mesh.updates.<SITE_HOST>` that points to the Wyse
-  (192.168.1.185).
+  entry for `mesh.updates.<SITE_HOST>` that points to a Traefik node: the
+  Wyse (192.168.1.143) or the APU2 (192.168.1.185); Traefik answers on both
+  and routes to the router pod on the Wyse.
 
 ## ACL (`mesh/zenohd.json5`)
 
