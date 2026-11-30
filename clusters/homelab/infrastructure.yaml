@@ -8,7 +8,7 @@ spec:
   retryInterval: 1m
   timeout: 10m
   sourceRef:
-    kind: GitRepository
+    kind: OCIRepository
     name: flux-system
   path: ./infrastructure/controllers
   prune: true
@@ -26,7 +26,7 @@ spec:
   retryInterval: 1m
   timeout: 5m
   sourceRef:
-    kind: GitRepository
+    kind: OCIRepository
     name: flux-system
   path: ./infrastructure/configs
   prune: true
