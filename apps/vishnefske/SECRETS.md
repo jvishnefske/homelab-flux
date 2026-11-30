@@ -35,6 +35,7 @@ unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 | `artifactory` | vishnefske | `admin-password`, `bootstrap-creds`, `master-key`, `join-key`, `db-{user,password,url}`; generated in-cluster by the `artifactory-secrets` Job (not in `secrets.env`); `just artifactory-password` | artifactory (JCR) |
 | `prometheus-scrape` | vishnefske | `token` (same value as admin's `METRICS_TOKEN`); made by the `admin-secrets` Job | prometheus |
 | `express` | vishnefske | `EQUUS_PKCS11_PIN`, `EQUUS_OIDC_CLIENT_SECRET` (Keycloak client `express`, made by the playbook); from `EXPRESS_PKCS11_PIN` and `EXPRESS_OIDC_SECRET`, skipped until they are set | equus-express (not enabled, `EXPRESS.md`) |
+| `zenohd-tls` | vishnefske | `ca` (the mesh CA), `cert`, `key` (the router's); issued from the SoftHSM mesh CA (`scripts/zenoh-pki.sh server` in middleware), created with `kubectl create secret generic zenohd-tls --from-file=...`, never committed | mesh-zenohd ([MESH.md](MESH.md)) |
 
 ## One-time setup after the first start
 

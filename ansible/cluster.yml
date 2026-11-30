@@ -97,6 +97,9 @@
     external_secrets:
       - { name: pubsub-tls, keys: [tls.crt, tls.key, ca.crt] }
       - { name: pubsub-users, keys: [users.conf] }
+      # The mesh router's TLS (MESH.md): from the SoftHSM mesh CA, created
+      # with kubectl, not by edge-ca; only verified here.
+      - { name: zenohd-tls, keys: [ca, cert, key] }
 
   module_defaults:
     group/kubernetes.core.k8s:
