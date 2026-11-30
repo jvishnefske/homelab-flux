@@ -59,14 +59,16 @@ data:
     if kubectl get secret artifactory >/dev/null 2>&1; then
       echo "Secret artifactory exists"; exit 0
     fi
-    pw=$(openssl rand -hex 16)
+    # n random bytes as hex (alpine/k8s has no openssl).
+    rand() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+    pw=$(rand 16)
     kubectl create secret generic artifactory \
-      --from-literal=master-key="$(openssl rand -hex 32)" \
-      --from-literal=join-key="$(openssl rand -hex 16)" \
+      --from-literal=master-key="$(rand 32)" \
+      --from-literal=join-key="$(rand 16)" \
       --from-literal=admin-password="$pw" \
       --from-literal=bootstrap-creds="admin@*=$pw" \
       --from-literal=db-user=artifactory \
-      --from-literal=db-password="$(openssl rand -hex 24)" \
+      --from-literal=db-password="$(rand 24)" \
       --from-literal=db-url=jdbc:postgresql://postgres:5432/artifactory
     echo "created Secret artifactory"
   # Same reconcile as postgres's own entrypoint; the password is read with
