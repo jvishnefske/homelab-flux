@@ -30,26 +30,29 @@ unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 | `gerrit` | vishnefske | `OAUTH_CLIENT_SECRET` (Keycloak client `gerrit`) | gerrit |
 | `nats-config` | vishnefske | `nats-server.conf` | nats |
 | `pomodoro` | vishnefske | `SESSION_SECRET`, `OIDC_CLIENT_SECRET` (Keycloak client `pomodoro`) | pomodoro |
-| `admin` | vishnefske | `SESSION_SECRET`, `OIDC_CLIENT_SECRET` (Keycloak client `admin`), `SIGNER_TOKEN`, `METRICS_TOKEN`; optional `MW_PKI_PIN` (TPM token PIN, only with `admin-tpm/`, see `ADMIN-TPM.md`) | admin |
+| `admin` | vishnefske | `SESSION_SECRET`, `SIGNER_TOKEN`, `METRICS_TOKEN` (random), `OIDC_CLIENT_SECRET` (Keycloak client `admin`); made in the cluster by the `admin-secrets` Job, not from `secrets.env`. `MW_PKI_PIN` (only with `admin-tpm/`) is piped from the Wyse by `just admin-tpm-pin` | admin |
 | `grafana` | vishnefske | `GF_SECURITY_ADMIN_PASSWORD` (break-glass), `GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET` (Keycloak client `grafana`) | grafana |
 | `artifactory` | vishnefske | `admin-password`, `bootstrap-creds`, `master-key`, `join-key`, `db-{user,password,url}`; generated in-cluster by the `artifactory-secrets` Job (not in `secrets.env`); `just artifactory-password` | artifactory (JCR) |
-| `prometheus-scrape` | vishnefske | `token` (same value as admin's `METRICS_TOKEN`) | prometheus |
+| `prometheus-scrape` | vishnefske | `token` (same value as admin's `METRICS_TOKEN`); made by the `admin-secrets` Job | prometheus |
 | `express` | vishnefske | `EQUUS_PKCS11_PIN`, `EQUUS_OIDC_CLIENT_SECRET` (Keycloak client `express`, made by the playbook); from `EXPRESS_PKCS11_PIN` and `EXPRESS_OIDC_SECRET`, skipped until they are set | equus-express (not enabled, `EXPRESS.md`) |
 
 ## One-time setup after the first start
 
 - **Gitea → Keycloak login**: done by the playbook (source named `keycloak`
   to match the realm's redirect URI `/user/oauth2/keycloak/callback`).
-- **Admin and Grafana → Keycloak login**: create confidential clients in the
-  `vishnefske` realm. `admin` redirects to `https://admin.<SITE_HOST>/auth/callback`
-  and `grafana` to `https://grafana.<SITE_HOST>/login/generic_oauth`. Their
-  secrets go in `secrets.env` as `OIDC_ADMIN_SECRET` and `OIDC_GRAFANA_SECRET`.
-  The other secrets are `ADMIN_SESSION_SECRET`, `ADMIN_SIGNER_TOKEN`,
-  `ADMIN_METRICS_TOKEN`, `GRAFANA_ADMIN_PASSWORD`. Generate the random ones with
-  `openssl rand -hex 32`. The Wyse signer needs `ADMIN_SIGNER_TOKEN` too (see
-  `vishnefske.com/admin/README.md`). `ADMIN_TPM_PIN` (the Wyse's
-  tpm2-pkcs11 user PIN, becomes `admin`/`MW_PKI_PIN`) is optional and only
-  needed with `admin-tpm/` enabled; see `ADMIN-TPM.md`.
+- **Admin console**: nothing to do. The `admin-secrets` Job
+  (`apps/vishnefske/admin-secrets.yaml`) creates the Keycloak clients `admin`
+  (console login, redirect `https://admin.<SITE_HOST>/auth/callback`) and
+  `mwctl` (device flow, audience `admin`, for `mwctl auth login` and board
+  enrolment), and the Secrets `admin` and `prometheus-scrape`, only where they
+  are missing. No value passes through a file. Rerun with `just admin-secrets`.
+  With `admin-tpm/` (ADMIN-TPM.md), `just admin-tpm-pin` pipes the Wyse's
+  token PIN into `admin`. The Wyse signer needs `SIGNER_TOKEN`
+  (`vishnefske.com/admin/README.md`).
+- **Grafana → Keycloak login**: create a confidential client `grafana` in the
+  `vishnefske` realm with redirect `https://grafana.<SITE_HOST>/login/generic_oauth`;
+  its secret goes in `secrets.env` as `OIDC_GRAFANA_SECRET`, with
+  `GRAFANA_ADMIN_PASSWORD` (`openssl rand -hex 32`).
 - **Pomodoro → Keycloak login**: create a confidential client `pomodoro` in the
   `vishnefske` realm with redirect URI `https://timer.<SITE_HOST>/auth/callback`.
   Put its secret in `secrets.env` as `OIDC_POMODORO_SECRET`. The owner user
