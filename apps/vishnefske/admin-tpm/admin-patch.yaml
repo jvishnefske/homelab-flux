@@ -14,11 +14,14 @@ spec:
       # The TPM, the token store and the CA certificate are on the Wyse.
       nodeSelector: { kubernetes.io/hostname: wyse }
       securityContext:
-        # Wyse gids, pinned in NixOS (ADMIN-TPM.md, "Host side"):
-        #   176   tss            owns /dev/tpmrm0 (mode 0660); containerd
-        #                        creates the device node with the host's owner
-        #   2110  edge-ca-admin  may read the tpm2-pkcs11 store
-        supplementalGroups: [176, 2110]
+        # Wyse gids (ADMIN-TPM.md, "Host side"):
+        #   987   tss            owns /dev/tpmrm0 (mode 0660); containerd
+        #                        creates the device node with the host's owner.
+        #                        The Wyse's dynamically allocated gid; pin it in
+        #                        NixOS (users.groups.tss.gid = 987).
+        #   2110  edge-ca-admin  group of the tpm2-pkcs11 store (dir 0750, DB
+        #                        0640), set on /persist, so numeric only
+        supplementalGroups: [987, 2110]
       containers:
         - name: admin
           env:
@@ -49,3 +52,8 @@ spec:
         # from the host so it always matches the key in the TPM.
         - name: mesh-ca
           hostPath: { path: /persist/edge-ca/zenoh/ca.crt, type: File }
+        # The console's data on the Wyse: admin-data (admin.yaml) is a
+        # local-path volume bound to the node the pod first ran on (the APU2),
+        # which this pinned pod can't reach.
+        - name: data
+          persistentVolumeClaim: { claimName: admin-tpm-data }
