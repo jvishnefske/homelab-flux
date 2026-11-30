@@ -4,7 +4,7 @@ kind: Deployment
 metadata:
   name: site
 spec:
-  replicas: 2
+  replicas: "two"
   strategy:
     rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
   selector:
