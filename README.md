@@ -61,6 +61,10 @@ branch -> PR -> validate (required) -> automerge -> main
   (`gh workflow run rollback.yml -f sha=<sha>`). It points `:main` at that
   commit's artifact, whose signature still verifies. The next merge moves
   `:main` forward again, so follow up with a `git revert` PR.
+- **Flux upgrades:** don't rerun `flux bootstrap`, which would bring back the
+  GitRepository and its deploy key. Regenerate the components in a PR:
+  `flux install --version=<v> --export > clusters/homelab/flux-system/gotk-components.yaml`,
+  and bump the Flux version pinned in `publish.yml` and `rollback.yml`.
 
 ## Services
 
@@ -115,7 +119,8 @@ are preloaded on the nodes by NixOS (`services.k3s.images`), so their
 manifests use `imagePullPolicy: Never` and there is no registry for them. The
 tag is that repo's git revision, set in one place:
 `apps/vishnefske/kustomization.yaml` (`images:`). `deploy-site.sh` in the
-NixOS repo bumps it after the images are on the nodes.
+NixOS repo bumps it after the images are on the nodes, in an automerge PR
+(branch `deploy-site/<tag>`) like any other change.
 
 Upstream images are pinned by tag (some also by digest) and pulled on first
 use (`imagePullPolicy: IfNotPresent`): Prometheus and Grafana from Docker Hub;
