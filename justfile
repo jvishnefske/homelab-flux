@@ -9,3 +9,12 @@ artifactory-password:
 artifactory-db:
     {{kubectl}} delete job artifactory-secrets --ignore-not-found
     flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
+
+# What the `validate` PR check runs (kustomize, kubeconform, python3 + PyYAML, ansible).
+validate:
+    scripts/validate.sh
+
+# The OCI artifact Flux is on, and the latest publish runs.
+publish-status:
+    flux --kubeconfig {{kubeconfig}} get sources oci -A
+    gh run list --workflow publish.yml --limit 5
