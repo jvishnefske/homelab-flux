@@ -1,0 +1,9 @@
+# The admin console's data volume on the Wyse (see admin-patch.yaml). Bound
+# where the pod first runs, which the patch pins to the Wyse.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: admin-tpm-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 100Mi } }

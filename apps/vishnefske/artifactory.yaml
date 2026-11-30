@@ -96,6 +96,10 @@ metadata:
 spec:
   backoffLimit: 10
   template:
+    metadata:
+      annotations:
+        # Bumped to replace the Job (Flux force): 2: secret.sh without openssl.
+        homelab/run: "2"
     spec:
       serviceAccountName: artifactory-secrets
       restartPolicy: OnFailure

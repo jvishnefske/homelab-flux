@@ -18,18 +18,31 @@ else. That node is the whole TPM, though, not just the token (see
 [Security trade-off](#security-trade-off)). The plugin itself runs as root (it needs the kubelet's socket
 directory) but has no privileges or capabilities and no API token.
 
-## Status: committed, not enabled
+## Status: enabled (2026-11-30)
 
-`apps/vishnefske/kustomization.yaml` doesn't reference `admin-tpm/`, so Flux
-doesn't apply it. A Component can't be built alone. To render it, build
-a copy of this directory with the component on. This changes nothing in the
-repo:
+`apps/vishnefske/kustomization.yaml` has `components: [admin-tpm]`. What was
+done for it:
 
-```
-t=$(mktemp -d) && cp -r apps/vishnefske "$t/" \
-  && echo 'components: [admin-tpm]' >> "$t/vishnefske/kustomization.yaml" \
-  && kubectl kustomize "$t/vishnefske"; rm -rf "$t"
-```
+- **Zenoh CA:** `edge-ca init-zenoh` added the key `zenoh-ca` to the shared
+  `edge-ca` token, and wrote `/persist/edge-ca/zenoh/ca.crt` (valid to 2036).
+  It ran from the nixos repo's `edge-ca-zenoh` branch, which isn't merged.
+  A backup from before is in `/persist/edge-ca-backup-20261129.tar`.
+- **Store:** `/persist/edge-ca/tpm2-pkcs11` is `0750 root:2110` and its DB is
+  `0640 root:2110`, set by hand on `/persist`. The tmpfiles rules below
+  aren't in NixOS yet.
+- **TPM:** owner and endorsement auth are set (lockout already was). The
+  values are kept off the Wyse.
+- **gids:** `tss` is **987** on the Wyse, not 176. The patch uses 987, but it
+  isn't pinned in NixOS yet (Host side, step 1).
+- **Token:** shared. The pod's PIN also unlocks `ca`, the NATS edge CA (see
+  the trade-off below); this was chosen knowingly.
+- **PIN:** piped from the Wyse into Secret `admin` (`just admin-tpm-pin`).
+  It isn't in `secrets.env`.
+- **Data:** the component brings its own claim, `admin-tpm-data`, which
+  binds on the Wyse. `admin-data` (admin.yaml) stays bound on the APU2,
+  unused; delete it when convenient.
+
+To disable, remove the `components:` line.
 
 ## What the pod gets
 

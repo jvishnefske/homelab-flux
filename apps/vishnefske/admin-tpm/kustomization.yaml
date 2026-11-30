@@ -1,9 +1,9 @@
-# TPM signing for the admin pod (board enrolment). Committed, not enabled:
-# see ../ADMIN-TPM.md. Enable with `components: [admin-tpm]` in
-# ../kustomization.yaml.
+# TPM signing for the admin pod (board enrolment): enabled by
+# `components: [admin-tpm]` in ../kustomization.yaml; see ../ADMIN-TPM.md.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
   - device-plugin.yaml
+  - pvc.yaml
 patches:
   - path: admin-patch.yaml
