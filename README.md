@@ -13,13 +13,55 @@ apps/vishnefske/          vishnefske.com and its services (namespace vishnefske)
   admin-tpm/              TPM signing for the admin console (committed, not enabled)
 apps/zenoh-routes/        the zenoh-routes namespace, reconciled on its own
 ansible/                  out-of-band Secrets and one-time setup (cluster.yml)
-justfile                  operator shortcuts (Artifactory)
+.github/workflows/        validate (the PR check), publish and rollback of the artifact
+scripts/                  validate.sh (what CI runs), flux-subst.py (Flux's substitution, offline)
+justfile                  operator shortcuts (validate, publish status, Artifactory)
 ```
 
 **This repo is public. Nothing secret or personal goes in it.** Hostnames, the
 Let's Encrypt e-mail and the owner's e-mail are substituted by Flux from the
 `cluster-vars` Secret (`postBuild.substituteFrom`); credentials live in
 Secrets created out of band (see [Secrets](#secrets)).
+
+## How changes reach the cluster
+
+```
+branch -> PR -> validate (required) -> automerge -> main
+       -> publish: oci://ghcr.io/jvishnefske/homelab-flux-manifests:<sha7> and :main, cosign-signed
+       -> Flux pulls :main and applies it if the signature verifies
+```
+
+- **`main` is gated.** A repository ruleset requires a pull request and a
+  green `validate` check, and allows no force pushes, deletion or bypass.
+  Open the PR with `gh pr create --fill && gh pr merge --auto --merge`; it
+  merges by itself once `validate` passes.
+- **`validate`** (`.github/workflows/validate.yml`) runs
+  `scripts/validate.sh`; run it locally with `just validate`. It builds the
+  path of every Flux Kustomization in `clusters/homelab` (a directory
+  without a `kustomization.yaml` gets the one Flux would generate),
+  substitutes placeholder `cluster-vars` (`scripts/ci-cluster-vars.env`) the
+  way Flux does, including the doubled-dollar escape and
+  `kustomize.toolkit.fluxcd.io/substitute: disabled`, and fails on a
+  variable that isn't defined. Then `kubeconform -strict` against the
+  Kubernetes schemas and the CRD catalog (Flux, cert-manager, Traefik), and
+  `ansible-playbook --syntax-check ansible/cluster.yml`.
+- **`publish`** (`.github/workflows/publish.yml`) runs on every push to
+  `main`: validate again on the merge commit, `flux push artifact` of the
+  whole tree as `:<sha7>` with revision `main@sha1:<sha>`, `cosign sign`
+  (keyless, the workflow's GitHub OIDC identity) and `flux tag artifact
+  … --tag main`. The package is public, so the cluster pulls it without
+  credentials. `just publish-status` shows what Flux has.
+- **Flux** (once the switch from `GitRepository/flux-system` is done; until
+  then it still clones `main`) follows `:main` through
+  `OCIRepository/flux-system` and only
+  applies an artifact signed by
+  `.github/workflows/publish.yml@refs/heads/main` of this repo. Anything
+  signed by another branch, another workflow or not at all fails
+  verification and is not applied.
+- **Rollback:** run the `rollback` workflow with the commit to go back to
+  (`gh workflow run rollback.yml -f sha=<sha>`). It points `:main` at that
+  commit's artifact, whose signature still verifies. The next merge moves
+  `:main` forward again, so follow up with a `git revert` PR.
 
 ## Services
 

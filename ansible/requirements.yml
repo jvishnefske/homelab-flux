@@ -1,0 +1,4 @@
+# ansible-galaxy collection install -r ansible/requirements.yml
+collections:
+  - name: kubernetes.core
+    version: 6.6.0
