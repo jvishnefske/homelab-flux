@@ -21,7 +21,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: keycloak
-          image: vishnefske/keycloak
+          image: vishnefske/keycloak:set-in-kustomization
           imagePullPolicy: Never
           env:
             - name: KEYCLOAK_DB_NAME

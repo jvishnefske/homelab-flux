@@ -20,7 +20,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: nats
-          image: vishnefske/nats
+          image: vishnefske/nats:set-in-kustomization
           imagePullPolicy: Never
           ports:
             - { name: client, containerPort: 4222 }

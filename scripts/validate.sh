@@ -29,6 +29,11 @@ while IFS=$'\t' read -r name path sub; do
   $subst generate "$dir"
   out="$work/$name.yaml"
   if ! kustomize build "$dir" > "$out.raw"; then status=1; continue; fi
+  # Manifests tag our Nix-built images :set-in-kustomization; an images:
+  # entry must replace it.
+  if grep -n ':set-in-kustomization' "$out.raw"; then
+    echo "   image without an images: entry in its kustomization.yaml"; status=1
+  fi
   if [[ "$sub" = 1 ]]; then
     $subst subst "$repo/scripts/ci-cluster-vars.env" < "$out.raw" > "$out" || { status=1; continue; }
   else

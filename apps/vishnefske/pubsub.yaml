@@ -55,7 +55,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: nats
-          image: vishnefske/nats
+          image: vishnefske/nats:set-in-kustomization
           imagePullPolicy: Never
           command: [nats-server, --config, /etc/pubsub/nats.conf]
           ports:

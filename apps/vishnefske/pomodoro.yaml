@@ -29,7 +29,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: pomodoro
-          image: vishnefske/pomodoro
+          image: vishnefske/pomodoro:set-in-kustomization
           imagePullPolicy: Never
           env:
             - { name: PUBLIC_URL, value: "https://timer.${SITE_HOST}" }

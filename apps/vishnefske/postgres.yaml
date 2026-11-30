@@ -31,7 +31,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: postgres
-          image: vishnefske/postgres
+          image: vishnefske/postgres:set-in-kustomization
           imagePullPolicy: Never
           env:
             - { name: DATABASES, value: "keycloak gitea gerrit" }

@@ -30,7 +30,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: gerrit
-          image: vishnefske/gerrit
+          image: vishnefske/gerrit:set-in-kustomization
           imagePullPolicy: Never
           env:
             - { name: CANONICAL_WEB_URL, value: "https://git.${SITE_HOST}/" }
