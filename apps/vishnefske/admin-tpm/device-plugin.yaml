@@ -41,6 +41,10 @@ spec:
                   paths:
                     - path: /dev/tpmrm0
           ports: [{ name: http, containerPort: 8080 }]
+          # The host's /dev is mounted read-only at /dev, so the default
+          # /dev/termination-log can't be made there ("read-only file
+          # system", the container never starts); keep it in an emptyDir.
+          terminationMessagePath: /run/termination/log
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -52,9 +56,12 @@ spec:
           volumeMounts:
             - { name: device-plugins, mountPath: /var/lib/kubelet/device-plugins }
             - { name: dev, mountPath: /dev, readOnly: true }
+            - { name: termination, mountPath: /run/termination }
       volumes:
         # k3s's kubelet keeps the standard root dir, /var/lib/kubelet.
         - name: device-plugins
           hostPath: { path: /var/lib/kubelet/device-plugins, type: Directory }
         - name: dev
           hostPath: { path: /dev, type: Directory }
+        - name: termination
+          emptyDir: { medium: Memory, sizeLimit: 64Ki }
