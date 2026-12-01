@@ -1,7 +1,3 @@
-# NOT ENABLED: not in kustomization.yaml. It waits for a TPM signer broker
-# (EXPRESS.md, ADMIN-TPM.md): equus-express is internet-facing, and a pod
-# with /dev/tpmrm0 holds the whole TPM, the edge CA's keys included.
-#
 # https://express.${SITE_HOST} -> equus-express (github.com/jvishnefske/
 # equusferusExpress): one TLS port for devices (client certificates from the
 # edge CA), people (Keycloak OIDC) and tools (bearer JWTs). See EXPRESS.md.
@@ -12,12 +8,42 @@
 # chaining to the edge CA (the same CA as pubsub, rooted in the Wyse TPM).
 # A connection without one goes on to OIDC.
 #
-# Keys (RemoteSubtle, CSRs): in the Wyse's TPM through the broker, once it
-# exists; the pod never gets the device node. The device registry lives in
-# /persist/express on the Wyse (made once, EXPRESS.md).
+# Keys (RemoteSubtle, CSRs): a SoftHSM token, label `express`, in its own
+# volume (express-hsm). equus-express initialises it on its first start
+# (EQUUS_PKCS11_SO_PIN_FILE) and only opens it after that. No pod touches the
+# Wyse's TPM. The device registry is the express-data volume.
 #
-# Secrets: `express` (EQUUS_PKCS11_PIN, EQUUS_OIDC_CLIENT_SECRET) from
-# ansible/cluster.yml; `pubsub-tls` (its ca.crt only) from `sudo edge-ca`.
+# Secrets: `express` (EQUUS_PKCS11_PIN, EQUUS_PKCS11_SO_PIN,
+# EQUUS_OIDC_CLIENT_SECRET) and the Keycloak client `express`, both made in
+# the cluster by express-secrets.yaml; `pubsub-tls` (its ca.crt only) from
+# `sudo edge-ca` on the Wyse.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: express-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 100Mi } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: express-hsm
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 50Mi } }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: express-softhsm
+data:
+  # Tokens are directories under tokendir (the express-hsm volume).
+  softhsm2.conf: |
+    directories.tokendir = /var/lib/softhsm/tokens
+    objectstore.backend = file
+    log.level = ERROR
+---
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -71,7 +97,7 @@ metadata:
   name: express
 spec:
   replicas: 1
-  # One TPM, one token store: never two pods on it.
+  # One token store and one registry: never two pods on them.
   strategy: { type: Recreate }
   selector:
     matchLabels: { app: express }
@@ -79,7 +105,6 @@ spec:
     metadata:
       labels: { app: express }
     spec:
-      nodeSelector: { kubernetes.io/hostname: wyse }
       # It never talks to the Kubernetes API.
       automountServiceAccountToken: false
       securityContext:
@@ -89,7 +114,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: express
-          image: ghcr.io/jvishnefske/equusferusexpress:2026.11.29.060053@sha256:3494cdb80b095d112fd9b2181c31ffd86d8e45bab28753dacbefcd340b942412
+          image: ghcr.io/jvishnefske/equusferusexpress:2026.12.01.230820@sha256:6a3884c49f5ca052c83d0611636982de5d57ac37c4e49da8e19addf961737773
           ports:
             - { name: https, containerPort: 8443 }
           env:
@@ -103,13 +128,12 @@ spec:
             - { name: EQUUS_OIDC_SCOPES, value: "openid profile email" }
             - name: EQUUS_OIDC_CLIENT_SECRET
               valueFrom: { secretKeyRef: { name: express, key: EQUUS_OIDC_CLIENT_SECRET } }
-            # KEY BACKEND, pending the broker (EXPRESS.md): the PKCS#11
-            # module that talks to it replaces this one, and its socket is
-            # mounted instead of any device. equus-express will not start
-            # without a token.
-            - { name: EQUUS_PKCS11_MODULE, value: /usr/lib/pkcs11/libtpm2_pkcs11.so }
+            # The SoftHSM token `express`, made on first start with the SO PIN.
+            - { name: EQUUS_PKCS11_MODULE, value: /usr/lib/pkcs11/libsofthsm2.so }
             - { name: EQUUS_PKCS11_TOKEN, value: express }
             - { name: EQUUS_PKCS11_PIN_FILE, value: /run/express/secret/EQUUS_PKCS11_PIN }
+            - { name: EQUUS_PKCS11_SO_PIN_FILE, value: /run/express/secret/EQUUS_PKCS11_SO_PIN }
+            - { name: SOFTHSM2_CONF, value: /etc/softhsm/softhsm2.conf }
           readinessProbe:
             httpGet: { path: /health, port: https, scheme: HTTPS }
             periodSeconds: 10
@@ -119,6 +143,8 @@ spec:
             periodSeconds: 30
           volumeMounts:
             - { name: state, mountPath: /var/lib/equus-express }
+            - { name: hsm, mountPath: /var/lib/softhsm/tokens }
+            - { name: softhsm, mountPath: /etc/softhsm, readOnly: true }
             - { name: tls, mountPath: /run/express/tls, readOnly: true }
             - { name: device-ca, mountPath: /run/express/device-ca, readOnly: true }
             - { name: secret, mountPath: /run/express/secret, readOnly: true }
@@ -132,10 +158,12 @@ spec:
             requests: { cpu: 20m, memory: 32Mi, ephemeral-storage: 16Mi }
             limits: { memory: 256Mi, ephemeral-storage: 64Mi }
       volumes:
-        # The device registry, on the Wyse's persistent disk (its root is a
-        # tmpfs).
         - name: state
-          hostPath: { path: /persist/express, type: Directory }
+          persistentVolumeClaim: { claimName: express-data }
+        - name: hsm
+          persistentVolumeClaim: { claimName: express-hsm }
+        - name: softhsm
+          configMap: { name: express-softhsm }
         - name: tls
           secret: { secretName: express-tls }
         - name: device-ca
@@ -145,7 +173,9 @@ spec:
         - name: secret
           secret:
             secretName: express
-            items: [{ key: EQUUS_PKCS11_PIN, path: EQUUS_PKCS11_PIN }]
+            items:
+              - { key: EQUUS_PKCS11_PIN, path: EQUUS_PKCS11_PIN }
+              - { key: EQUUS_PKCS11_SO_PIN, path: EQUUS_PKCS11_SO_PIN }
         - name: policy
           configMap: { name: express-policy }
         - name: tmp
