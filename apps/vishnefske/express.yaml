@@ -9,9 +9,14 @@
 # A connection without one goes on to OIDC.
 #
 # Keys (RemoteSubtle, CSRs): a SoftHSM token, label `express`, in its own
-# volume (express-hsm). equus-express initialises it on its first start
-# (EQUUS_PKCS11_SO_PIN_FILE) and only opens it after that. No pod touches the
-# Wyse's TPM. The device registry is the express-data volume.
+# volume (express-hsm). No pod touches the Wyse's TPM. The device registry
+# is the express-data volume.
+#
+# The token was made on the first start, with the SO PIN mounted. The
+# running server no longer gets the SO PIN, so an attacker inside it can't
+# re-initialise the token. To make a new token (the volume lost), add
+# EQUUS_PKCS11_SO_PIN_FILE and the EQUUS_PKCS11_SO_PIN item back for one
+# start (EXPRESS.md).
 #
 # Secrets: `express` (EQUUS_PKCS11_PIN, EQUUS_PKCS11_SO_PIN,
 # EQUUS_OIDC_CLIENT_SECRET) and the Keycloak client `express`, both made in
@@ -128,11 +133,10 @@ spec:
             - { name: EQUUS_OIDC_SCOPES, value: "openid profile email" }
             - name: EQUUS_OIDC_CLIENT_SECRET
               valueFrom: { secretKeyRef: { name: express, key: EQUUS_OIDC_CLIENT_SECRET } }
-            # The SoftHSM token `express`, made on first start with the SO PIN.
+            # The SoftHSM token `express` (the user PIN only; see the header).
             - { name: EQUUS_PKCS11_MODULE, value: /usr/lib/pkcs11/libsofthsm2.so }
             - { name: EQUUS_PKCS11_TOKEN, value: express }
             - { name: EQUUS_PKCS11_PIN_FILE, value: /run/express/secret/EQUUS_PKCS11_PIN }
-            - { name: EQUUS_PKCS11_SO_PIN_FILE, value: /run/express/secret/EQUUS_PKCS11_SO_PIN }
             - { name: SOFTHSM2_CONF, value: /etc/softhsm/softhsm2.conf }
           readinessProbe:
             httpGet: { path: /health, port: https, scheme: HTTPS }
@@ -175,7 +179,6 @@ spec:
             secretName: express
             items:
               - { key: EQUUS_PKCS11_PIN, path: EQUUS_PKCS11_PIN }
-              - { key: EQUUS_PKCS11_SO_PIN, path: EQUUS_PKCS11_SO_PIN }
         - name: policy
           configMap: { name: express-policy }
         - name: tmp
