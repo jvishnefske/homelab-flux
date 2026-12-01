@@ -15,7 +15,6 @@ resources:
   - admin.yaml
   - admin-secrets.yaml
   - monitoring.yaml
-  - artifactory.yaml
   - mesh
   - updates.yaml
 # TPM signing for board enrolment (ADMIN-TPM.md).

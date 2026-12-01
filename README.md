@@ -15,7 +15,7 @@ apps/zenoh-routes/        the zenoh-routes namespace, reconciled on its own
 ansible/                  out-of-band Secrets and one-time setup (cluster.yml)
 .github/workflows/        validate (the PR check), publish and rollback of the artifact
 scripts/                  validate.sh (what CI runs), flux-subst.py (Flux's substitution, offline)
-justfile                  operator shortcuts (validate, publish status, Artifactory)
+justfile                  operator shortcuts (validate, publish status, admin Secrets)
 ```
 
 **This repo is public. Nothing secret or personal goes in it.** Hostnames, the
@@ -82,12 +82,11 @@ through cert-manager, and Traefik routes by host. Manifests are in
 | `timer` | Pomodoro timer | Keycloak (client `pomodoro`), owner only; anyone can watch | `pomodoro.yaml` |
 | `admin` | middleware admin console: NATS channels, mTLS certificate requests and board enrolment | Keycloak (client `admin`), owner only | `admin.yaml` |
 | `grafana` | Grafana, with the pub/sub dashboard (`grafana/pubsub.json`) | Keycloak (client `grafana`), owner only | `monitoring.yaml` |
-| `hub` | JFrog Container Registry (Docker, Helm, generic) | its own admin account | `artifactory.yaml` |
 | `nats` | NATS over websocket, for browsers | NATS's own config (`nats-config` Secret) | `nats.yaml` |
 | `pubsub` | edge pub/sub: NATS over mutual TLS (TLS passthrough, `:443`) | client certificate from the edge CA | `pubsub.yaml`, [PUBSUB.md](apps/vishnefske/PUBSUB.md) |
 
-In-cluster only: PostgreSQL (`postgres.yaml`, one server for Keycloak, Gitea
-and Artifactory; it also creates a database for Gerrit, which keeps its data
+In-cluster only: PostgreSQL (`postgres.yaml`, one server for Keycloak and
+Gitea; it also creates a database for Gerrit, which keeps its data
 in NoteDb instead) and Prometheus (`monitoring.yaml`, scrapes the admin
 console's `/metrics` through its Service with a bearer token).
 
@@ -124,9 +123,8 @@ NixOS repo bumps it after the images are on the nodes, in an automerge PR
 
 Upstream images are pinned by tag (some also by digest) and pulled on first
 use (`imagePullPolicy: IfNotPresent`): Prometheus and Grafana from Docker Hub;
-Artifactory through its Helm chart (`artifactory-jcr`), with the
-`artifactory-secrets` Job's images pinned by digest; and, only with
-`admin-tpm/`, `squat/generic-device-plugin`.
+the `admin-secrets` Job's image pinned by digest; and, with `admin-tpm/`,
+`squat/generic-device-plugin`.
 
 ## Secrets
 
@@ -136,9 +134,6 @@ Artifactory through its Helm chart (`artifactory-jcr`), with the
   idempotent; `--check --diff` shows drift without changing anything.
 - `pubsub-tls` and `pubsub-users` belong to `edge-ca` on the Wyse; the
   playbook only checks that they exist.
-- Artifactory needs no `secrets.env` entry: a Job generates its Secret once
-  and creates its database. `just artifactory-password` shows the admin
-  password; `just artifactory-db` reruns the database setup.
 - `ADMIN_TPM_PIN` (the TPM token PIN, Secret `admin` key `MW_PKI_PIN`) is
   optional and only used with `admin-tpm/` enabled.
 
@@ -151,7 +146,6 @@ The router forwards 80/443 to the APU2. Traefik runs on both nodes with
 `externalTrafficPolicy: Local`, and the static site has a replica on each
 node behind an `internalTrafficPolicy: Local` Service, so the site keeps
 being served by the APU2 alone while the Wyse (control plane) is down.
-PostgreSQL, Keycloak, Gitea, Gerrit, NATS, the edge pub/sub and Artifactory
-are pinned to the Wyse (RAM). The admin console, Pomodoro, Prometheus and
+PostgreSQL, Keycloak, Gitea, Gerrit, NATS and the edge pub/sub are pinned to the Wyse (RAM). The admin console, Pomodoro, Prometheus and
 Grafana are not pinned. With `admin-tpm/` enabled, the admin console is
 pinned to the Wyse too, because the TPM is there.
