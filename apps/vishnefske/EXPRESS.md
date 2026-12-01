@@ -11,9 +11,13 @@ PKCS#11 token.
 The token is SoftHSM, not the Wyse's TPM. A pod with `/dev/tpmrm0` holds
 the whole TPM (see [ADMIN-TPM.md](ADMIN-TPM.md)), and equus-express faces the
 internet. The SoftHSM token `express` lives in its own volume (`express-hsm`).
-equus-express initialises it on its first start, with the SO PIN from Secret
-`express` (`EQUUS_PKCS11_SO_PIN_FILE`, equusferusExpress #21), and opens it
-after that. Its keys are as safe as that volume. A TPM signer broker would
+equus-express initialised it on its first start, with the SO PIN from Secret
+`express` (`EQUUS_PKCS11_SO_PIN_FILE`, equusferusExpress #21). The running
+server no longer mounts the SO PIN, only the user PIN, so a compromise of
+the pod can use the keys but can't re-initialise the token. The SO PIN stays
+in the Secret: to make a new token (the volume lost), put
+`EQUUS_PKCS11_SO_PIN_FILE` and the `EQUUS_PKCS11_SO_PIN` item back in
+`express.yaml` for one start. Its keys are as safe as that volume. A TPM signer broker would
 still be the stronger backend.
 
 The Secret, the Keycloak client `express` and the group `express-admins`
