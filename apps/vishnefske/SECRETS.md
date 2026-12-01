@@ -33,7 +33,7 @@ unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 | `admin` | vishnefske | `SESSION_SECRET`, `SIGNER_TOKEN`, `METRICS_TOKEN` (random), `OIDC_CLIENT_SECRET` (Keycloak client `admin`); made in the cluster by the `admin-secrets` Job, not from `secrets.env`. `MW_PKI_PIN` (only with `admin-tpm/`) is piped from the Wyse by `just admin-tpm-pin` | admin |
 | `grafana` | vishnefske | `GF_SECURITY_ADMIN_PASSWORD` (break-glass), `GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET` (Keycloak client `grafana`) | grafana |
 | `prometheus-scrape` | vishnefske | `token` (same value as admin's `METRICS_TOKEN`); made by the `admin-secrets` Job | prometheus |
-| `express` | vishnefske | `EQUUS_PKCS11_PIN`, `EQUUS_OIDC_CLIENT_SECRET` (Keycloak client `express`, made by the playbook); from `EXPRESS_PKCS11_PIN` and `EXPRESS_OIDC_SECRET`, skipped until they are set | equus-express (not enabled, `EXPRESS.md`) |
+| `express` | vishnefske | `EQUUS_PKCS11_PIN`, `EQUUS_PKCS11_SO_PIN` (the SoftHSM token's PINs, random), `EQUUS_OIDC_CLIENT_SECRET` (Keycloak client `express`); made in the cluster by the `express-secrets` Job, which also makes the client and the `express-admins` group. Not from `secrets.env` | equus-express |
 | `zenohd-tls` | vishnefske | `ca` (the mesh CA), `cert`, `key` (the router's); issued from the SoftHSM mesh CA (`scripts/zenoh-pki.sh server` in middleware), created with `kubectl create secret generic zenohd-tls --from-file=...`, never committed | mesh-zenohd ([MESH.md](MESH.md)) |
 | `updates-zenoh` | vishnefske | `config.json5`, `dictionary`, `credentials`, `ROOT_KEY` (secrets.env `MW_UPDATES_ROOT_KEY`) | updates-zenohd, mw-updates |
 

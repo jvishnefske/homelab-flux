@@ -14,6 +14,8 @@ resources:
   - pubsub.yaml
   - admin.yaml
   - admin-secrets.yaml
+  - express.yaml
+  - express-secrets.yaml
   - monitoring.yaml
   - mesh
   - updates.yaml

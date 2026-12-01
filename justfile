@@ -7,6 +7,12 @@ admin-secrets:
     {{kubectl}} delete job admin-secrets --ignore-not-found
     flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
 
+# Rerun the Job that makes equus-express's Secret, Keycloak client and the
+# express-admins group (only what is missing; apps/vishnefske/express-secrets.yaml).
+express-secrets:
+    {{kubectl}} delete job express-secrets --ignore-not-found
+    flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
+
 # The Wyse's TPM token PIN into Secret admin (MW_PKI_PIN, for admin-tpm/),
 # piped from the host: it is never written to a file here. WYSE: ssh target.
 admin-tpm-pin wyse="j@192.168.1.143":
