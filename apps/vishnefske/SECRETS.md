@@ -80,7 +80,9 @@ user means regenerating both `updates-dictionary` and
 - **Keycloak realm settings and Google sign-in**: the `keycloak-config` Job
   (`apps/vishnefske/keycloak-config.yaml`) turns self-registration off and,
   when Secret `google-oauth` exists, makes the identity provider `google`
-  (every app behind Keycloak gets a Google button). Make the Secret with
+  (every app behind Keycloak gets a Google button, for users that already
+  exist: a Google account with no local user, matched by email, is refused,
+  not created). Make the Secret with
   `just google-oauth`: it pipes the client id and secret out of `~/.env`
   (or the file you name) into the cluster, writes no file and prints no
   value. In Google Cloud Console the OAuth client needs the authorized
