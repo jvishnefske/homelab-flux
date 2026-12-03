@@ -14,10 +14,13 @@
 #                  In Google Cloud Console the OAuth client needs this
 #                  authorized redirect URI:
 #                    https://auth.${SITE_HOST}/realms/vishnefske/broker/google/endpoint
+#                  Existing users only: its first-login flow
+#                  (broker-existing-users-only) links a Google sign-in to the
+#                  user that has the same email and refuses everyone else.
+#                  Keycloak's default flow would make a new user for any
+#                  Google account, which is registration by another door.
 #                  trustEmail is on: Google asserts the address, and the
-#                  admin console only admits a verified email. Signing in
-#                  with Google as an existing user's address asks for that
-#                  user's password once, to link the two accounts.
+#                  admin console only admits a verified email.
 #
 # Users are not made here.
 apiVersion: v1
@@ -78,6 +81,29 @@ data:
       echo "self-registration is off"
     fi
 
+    # --- first-login flow for identity providers: existing users only.
+    # "Detect existing broker user" finds the local user with the same email,
+    # and "Automatically set existing user" links to it. Both are REQUIRED, so
+    # a Google account with no local user fails the flow instead of becoming
+    # one. (Keycloak's own flow adds "Create User If Unique", left out here.)
+    flow=broker-existing-users-only
+    flows="$kc/admin/realms/$realm/authentication/flows"
+    if [ -z "$(api "$flows" | jq -r --arg a "$flow" '.[] | select(.alias==$a) | .id')" ]; then
+      api -X POST --data "$(jq -n --arg a "$flow" '{alias: $a, providerId: "basic-flow", topLevel: true, builtIn: false,
+        description: "Link a broker login to the existing user with the same email; never create users"}')" "$flows" >/dev/null
+      echo "created authentication flow $flow"
+    fi
+    for p in idp-detect-existing-broker-user idp-auto-link; do
+      if ! api "$flows/$flow/executions" | jq -e --arg p "$p" 'any(.[]; .providerId==$p)' >/dev/null; then
+        api -X POST --data "$(jq -n --arg p "$p" '{provider: $p}')" "$flows/$flow/executions/execution" >/dev/null
+        echo "added $p to $flow"
+      fi
+    done
+    api "$flows/$flow/executions" | jq -c '.[] | select(.requirement != "REQUIRED")' | while read -r ex; do
+      printf '%s' "$ex" | jq '.requirement = "REQUIRED"' | api -X PUT --data @- "$flows/$flow/executions" >/dev/null
+      echo "set $(printf '%s' "$ex" | jq -r .providerId) to REQUIRED"
+    done
+
     # --- Google
     if ! kubectl get secret google-oauth >/dev/null 2>&1; then
       echo "no Secret google-oauth: Google sign-in not configured (just google-oauth)"
@@ -89,6 +115,7 @@ data:
     # The body goes in on stdin: the secret never appears in argv.
     body=$(jq -n --rawfile id /tmp/gid --rawfile s /tmp/gsecret '{
       alias: "google", providerId: "google", enabled: true, trustEmail: true,
+      firstBrokerLoginFlowAlias: "broker-existing-users-only",
       config: {clientId: ($id | rtrimstr("\n")), clientSecret: ($s | rtrimstr("\n")), syncMode: "IMPORT"}}')
     rm -f /tmp/gid /tmp/gsecret
     # Keycloak masks the stored secret on read, so there is nothing to compare:
