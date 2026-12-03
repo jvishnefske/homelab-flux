@@ -16,6 +16,7 @@ resources:
   - admin-secrets.yaml
   - express.yaml
   - express-secrets.yaml
+  - keycloak-config.yaml
   - monitoring.yaml
   - mesh
   - updates.yaml

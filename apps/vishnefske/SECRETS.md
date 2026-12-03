@@ -14,8 +14,7 @@ ansible-playbook cluster.yml                  # converge
 It targets `~/.kube/homelab.yaml` unless `KUBECONFIG` is set, rolls the
 Deployments that use a Secret it changed (`-e restart=false` to skip), checks
 that the edge-ca Secrets (`pubsub-tls`, `pubsub-users`) exist, registers
-Gitea's Keycloak login source if it's missing, and configures Keycloak's
-Google identity provider when the Google keys are set. Values never reach the log
+Gitea's Keycloak login source if it's missing. Values never reach the log
 unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 `ansible` package) and the `kubernetes` Python library
 (`sudo apt install python3-kubernetes`).
@@ -78,15 +77,15 @@ user means regenerating both `updates-dictionary` and
   `vishnefske` realm with redirect URI `https://timer.<SITE_HOST>/auth/callback`.
   Put its secret in `secrets.env` as `OIDC_POMODORO_SECRET`. The owner user
   (`POMODORO_OWNER_EMAIL`) needs a verified email address in Keycloak.
-- **Sign in with Google** (Keycloak identity provider `google` in the
-  `vishnefske` realm, so every app behind Keycloak gets it): done by the
-  playbook when `secrets.env` has `GOOGLE_OAUTH_CLIENT_ID` and
-  `GOOGLE_OAUTH_CLIENT_SECRET` (skipped otherwise; a separate OAuth client
-  from pomodoro's `GOOGLE_CLIENT_*` is fine). It creates the provider
-  if missing and re-applies the values on every run, so a rotated secret is
-  picked up. That update step always reports `changed`, and `--check` can't
-  see a stale secret (Keycloak masks it). In Google Cloud Console, add the authorized redirect URI
-  `https://auth.vishnefske.com/realms/vishnefske/broker/google/endpoint`.
-  These keys live only in Keycloak, not in a Kubernetes Secret.
-- **Keycloak users**: the realm is imported without users; create them in the
-  admin console. The first account to log in to Gerrit becomes its administrator.
+- **Keycloak realm settings and Google sign-in**: the `keycloak-config` Job
+  (`apps/vishnefske/keycloak-config.yaml`) turns self-registration off and,
+  when Secret `google-oauth` exists, makes the identity provider `google`
+  (every app behind Keycloak gets a Google button). Make the Secret with
+  `just google-oauth`: it pipes the client id and secret out of `~/.env`
+  (or the file you name) into the cluster, writes no file and prints no
+  value. In Google Cloud Console the OAuth client needs the authorized
+  redirect URI `https://auth.<SITE_HOST>/realms/vishnefske/broker/google/endpoint`.
+  A rotated secret is applied by running `just google-oauth` again.
+- **Keycloak users**: the realm is imported without users, and self-registration
+  is off, so create them in the admin console. The admin console admits only
+  the owner email (`POMODORO_OWNER_EMAIL`), and it must be verified. The first account to log in to Gerrit becomes its administrator.
