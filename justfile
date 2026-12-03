@@ -13,6 +13,35 @@ express-secrets:
     {{kubectl}} delete job express-secrets --ignore-not-found
     flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
 
+# (Registration off, and the Google identity provider if Secret google-oauth
+# exists; apps/vishnefske/keycloak-config.yaml.)
+# Rerun the Job that applies Keycloak's realm settings
+keycloak-config:
+    {{kubectl}} delete job keycloak-config --ignore-not-found
+    flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
+
+# (The id may be called GOOGLE_OAUTH_CLIENT_ID or the misspelled
+# GOOGEL_OAUTH_CLIENT_ID; no new file is written and no value is printed.)
+# Google sign-in: pipe the OAuth client from ~/.env (or ENVFILE) into the cluster, then configure Keycloak
+google-oauth envfile=(env_var("HOME") + "/.env"):
+    #!/usr/bin/env bash
+    set -euo pipefail
+    get() { # the first of the names that the file defines, quotes stripped
+      local n v
+      for n in "$@"; do
+        v=$(sed -n -E "s/^(export +)?${n}=//p" "{{envfile}}" | head -1 | sed -E "s/^[\"']//; s/[\"']\$//")
+        [ -n "$v" ] && { printf '%s' "$v"; return; }
+      done
+    }
+    id=$(get GOOGLE_OAUTH_CLIENT_ID GOOGEL_OAUTH_CLIENT_ID)
+    secret=$(get GOOGLE_OAUTH_CLIENT_SECRET GOOGEL_OAUTH_CLIENT_SECRET)
+    [ -n "$id" ] && [ -n "$secret" ] || { echo "no Google OAuth client id and secret in {{envfile}}" >&2; exit 1; }
+    printf 'client-id=%s\nclient-secret=%s\n' "$id" "$secret" \
+      | {{kubectl}} create secret generic google-oauth --from-env-file=/dev/stdin --dry-run=client -o yaml \
+      | {{kubectl}} apply -f - >/dev/null
+    echo "Secret google-oauth set (id ${#id} chars, secret ${#secret} chars)"
+    just keycloak-config
+
 # The Wyse's TPM token PIN into Secret admin (MW_PKI_PIN, for admin-tpm/),
 # piped from the host: it is never written to a file here. WYSE: ssh target.
 admin-tpm-pin wyse="j@192.168.1.143":

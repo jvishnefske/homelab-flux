@@ -1,0 +1,143 @@
+# Keycloak realm settings that the one-time realm import can't change on a
+# running Keycloak, applied through its admin REST API by an in-cluster Job
+# (the Keycloak image has no kcadm). It runs once per spec change and is
+# idempotent; `just keycloak-config` runs it again.
+#
+#   registration   turned off. The realm was imported with self-registration
+#                  on and no email verification, so anyone could make an
+#                  account in the realm Gerrit, Gitea and the admin console
+#                  trust. Accounts are made by an admin.
+#   Google         the identity provider `google`, when Secret google-oauth
+#                  (client-id, client-secret) exists. Without it nothing
+#                  happens. The Secret is made by `just google-oauth`, which
+#                  pipes the values out of ~/.env straight into the cluster.
+#                  In Google Cloud Console the OAuth client needs this
+#                  authorized redirect URI:
+#                    https://auth.${SITE_HOST}/realms/vishnefske/broker/google/endpoint
+#                  trustEmail is on: Google asserts the address, and the
+#                  admin console only admits a verified email. Signing in
+#                  with Google as an existing user's address asks for that
+#                  user's password once, to link the two accounts.
+#
+# Users are not made here.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: keycloak-config
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: keycloak-config
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [keycloak, google-oauth]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: keycloak-config
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: keycloak-config }
+subjects: [{ kind: ServiceAccount, name: keycloak-config }]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-config
+  annotations:
+    # Shell variables below, not Flux ${VARS}.
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+data:
+  config.sh: |
+    set -euo pipefail
+    kc=http://keycloak
+    realm=vishnefske
+    hdr=/tmp/kc-auth   # in-memory emptyDir; the token never goes in argv
+
+    login() {
+      local user
+      user=$(kubectl get secret keycloak -o jsonpath='{.data.KC_BOOTSTRAP_ADMIN_USERNAME}' | base64 -d)
+      kubectl get secret keycloak -o jsonpath='{.data.KC_BOOTSTRAP_ADMIN_PASSWORD}' | base64 -d |
+        curl -fsS -d grant_type=password -d client_id=admin-cli \
+          --data-urlencode "username=$user" --data-urlencode "password@-" \
+          "$kc/realms/master/protocol/openid-connect/token" |
+        jq -r '"Authorization: Bearer " + .access_token' > "$hdr"
+    }
+    api() { curl -fsS -H @"$hdr" -H 'Content-Type: application/json' "$@"; }
+    code() { curl -sS -o /dev/null -w '%{http_code}' -H @"$hdr" "$@"; }
+
+    until login; do echo "waiting for Keycloak"; sleep 10; done
+
+    # --- self-registration off
+    if [ "$(api "$kc/admin/realms/$realm" | jq -r .registrationAllowed)" != false ]; then
+      api -X PUT --data '{"registrationAllowed": false}' "$kc/admin/realms/$realm" >/dev/null
+      echo "self-registration turned off"
+    else
+      echo "self-registration is off"
+    fi
+
+    # --- Google
+    if ! kubectl get secret google-oauth >/dev/null 2>&1; then
+      echo "no Secret google-oauth: Google sign-in not configured (just google-oauth)"
+      exit 0
+    fi
+    kubectl get secret google-oauth -o jsonpath='{.data.client-id}' | base64 -d > /tmp/gid
+    kubectl get secret google-oauth -o jsonpath='{.data.client-secret}' | base64 -d > /tmp/gsecret
+    [ -s /tmp/gid ] && [ -s /tmp/gsecret ] || { echo "Secret google-oauth has no client-id or client-secret" >&2; exit 1; }
+    # The body goes in on stdin: the secret never appears in argv.
+    body=$(jq -n --rawfile id /tmp/gid --rawfile s /tmp/gsecret '{
+      alias: "google", providerId: "google", enabled: true, trustEmail: true,
+      config: {clientId: ($id | rtrimstr("\n")), clientSecret: ($s | rtrimstr("\n")), syncMode: "IMPORT"}}')
+    rm -f /tmp/gid /tmp/gsecret
+    # Keycloak masks the stored secret on read, so there is nothing to compare:
+    # always push the current values (a rotated secret is applied).
+    if [ "$(code "$kc/admin/realms/$realm/identity-provider/instances/google")" = 200 ]; then
+      printf '%s' "$body" | api -X PUT --data @- "$kc/admin/realms/$realm/identity-provider/instances/google" >/dev/null
+      echo "Google identity provider updated"
+    else
+      printf '%s' "$body" | api -X POST --data @- "$kc/admin/realms/$realm/identity-provider/instances" >/dev/null
+      echo "Google identity provider created"
+    fi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keycloak-config
+  annotations:
+    # Jobs are immutable; let Flux replace it when the spec changes.
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      serviceAccountName: keycloak-config
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: config
+          image: docker.io/alpine/k8s:1.35.10@sha256:6b9b607247ab8f0d0bd2d6173a0b842b4d173c652475c9a715eec0c7ef27eac5
+          imagePullPolicy: IfNotPresent
+          command: [bash, /scripts/config.sh]
+          env:
+            - { name: HOME, value: /tmp }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi, ephemeral-storage: 1Mi }
+            limits: { memory: 128Mi, ephemeral-storage: 8Mi }
+      volumes:
+        - name: scripts
+          configMap: { name: keycloak-config }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
