@@ -15,12 +15,17 @@
 #                  authorized redirect URI:
 #                    https://auth.${SITE_HOST}/realms/vishnefske/broker/google/endpoint
 #                  Existing users only: its first-login flow
-#                  (broker-existing-users-only) links a Google sign-in to the
-#                  user that has the same email and refuses everyone else.
-#                  Keycloak's default flow would make a new user for any
-#                  Google account, which is registration by another door.
-#                  trustEmail is on: Google asserts the address, and the
-#                  admin console only admits a verified email.
+#                  (broker-existing-users-only) needs a local user that the
+#                  Google account matches, and makes that user prove it by
+#                  typing the local password once; later sign-ins go
+#                  straight through. A Google account with no local user is
+#                  refused. Keycloak's default flow would make a new user for
+#                  any Google account, which is registration by another door,
+#                  and linking by email alone would trust whatever address
+#                  the account claims or a username that merely looks like
+#                  it. trustEmail is off: the local user's own verified
+#                  email is what the admin console checks. So make users
+#                  with a password and a verified email (make-owner.sh).
 #
 # Users are not made here.
 apiVersion: v1
@@ -81,11 +86,20 @@ data:
       echo "self-registration is off"
     fi
 
-    # --- first-login flow for identity providers: existing users only.
-    # "Detect existing broker user" finds the local user with the same email,
-    # and "Automatically set existing user" links to it. Both are REQUIRED, so
-    # a Google account with no local user fails the flow instead of becoming
-    # one. (Keycloak's own flow adds "Create User If Unique", left out here.)
+    # --- duplicate emails off: an email picks one user
+    if [ "$(api "$kc/admin/realms/$realm" | jq -r .duplicateEmailsAllowed)" != false ]; then
+      api -X PUT --data '{"duplicateEmailsAllowed": false}' "$kc/admin/realms/$realm" >/dev/null
+      echo "duplicate emails turned off"
+    fi
+
+    # --- first-login flow for identity providers: existing users only, and
+    # they prove it. "Detect existing broker user" finds a local user (by
+    # email or username) and, REQUIRED, a Google account that matches nobody
+    # fails the flow instead of becoming a user. The second step asks for that
+    # user's password ("Username Password Form for identity provider
+    # reauthentication"), so a matching address or look-alike username alone
+    # links nothing. Keycloak's own flow adds "Create User If Unique", left out.
+    wanted="idp-detect-existing-broker-user idp-username-password-form"
     flow=broker-existing-users-only
     flows="$kc/admin/realms/$realm/authentication/flows"
     if [ -z "$(api "$flows" | jq -r --arg a "$flow" '.[] | select(.alias==$a) | .id')" ]; then
@@ -93,7 +107,12 @@ data:
         description: "Link a broker login to the existing user with the same email; never create users"}')" "$flows" >/dev/null
       echo "created authentication flow $flow"
     fi
-    for p in idp-detect-existing-broker-user idp-auto-link; do
+    # an earlier version linked automatically: take that step out
+    api "$flows/$flow/executions" | jq -r '.[] | select(.providerId=="idp-auto-link") | .id' | while read -r id; do
+      api -X DELETE "$kc/admin/realms/$realm/authentication/executions/$id" >/dev/null
+      echo "removed idp-auto-link from $flow"
+    done
+    for p in $wanted; do
       if ! api "$flows/$flow/executions" | jq -e --arg p "$p" 'any(.[]; .providerId==$p)' >/dev/null; then
         api -X POST --data "$(jq -n --arg p "$p" '{provider: $p}')" "$flows/$flow/executions/execution" >/dev/null
         echo "added $p to $flow"
@@ -114,7 +133,7 @@ data:
     [ -s /tmp/gid ] && [ -s /tmp/gsecret ] || { echo "Secret google-oauth has no client-id or client-secret" >&2; exit 1; }
     # The body goes in on stdin: the secret never appears in argv.
     body=$(jq -n --rawfile id /tmp/gid --rawfile s /tmp/gsecret '{
-      alias: "google", providerId: "google", enabled: true, trustEmail: true,
+      alias: "google", providerId: "google", enabled: true, trustEmail: false,
       firstBrokerLoginFlowAlias: "broker-existing-users-only",
       config: {clientId: ($id | rtrimstr("\n")), clientSecret: ($s | rtrimstr("\n")), syncMode: "IMPORT"}}')
     rm -f /tmp/gid /tmp/gsecret
@@ -138,6 +157,11 @@ metadata:
 spec:
   backoffLimit: 10
   template:
+    metadata:
+      annotations:
+        # The script is a ConfigMap, which Flux doesn't see in the Job's spec:
+        # bump this with every change to it, so the Job is replaced and runs.
+        homelab/script-run: "2"
     spec:
       serviceAccountName: keycloak-config
       restartPolicy: OnFailure
