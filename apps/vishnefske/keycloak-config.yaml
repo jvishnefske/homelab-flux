@@ -3,6 +3,17 @@
 # (the Keycloak image has no kcadm). It runs once per spec change and is
 # idempotent; `just keycloak-config` runs it again.
 #
+#   client scopes  the OpenID Connect scopes `email` and `profile`, with
+#                  Keycloak's own protocol mappers, and both as *default*
+#                  scopes of client `admin`. The realm was imported from a
+#                  realm JSON that lists clientScopes, so Keycloak left out
+#                  its built-in scopes, and a login asking for one Keycloak
+#                  does not know is refused: the console's
+#                  `scope=openid email profile` came back as
+#                  error=invalid_scope. They are added to the realm's default
+#                  default-client-scopes too, which only affects clients made
+#                  later; the scopes of admin, mwctl, express, gerrit and
+#                  gitea are left alone.
 #   registration   turned off. The realm was imported with self-registration
 #                  on and no email verification, so anyone could make an
 #                  account in the realm Gerrit, Gitea and the admin console
@@ -75,6 +86,7 @@ data:
     }
     api() { curl -fsS -H @"$hdr" -H 'Content-Type: application/json' "$@"; }
     code() { curl -sS -o /dev/null -w '%{http_code}' -H @"$hdr" "$@"; }
+    client_uuid() { api "$kc/admin/realms/$realm/clients?clientId=$1" | jq -r '.[0].id // empty'; }
 
     until login; do echo "waiting for Keycloak"; sleep 10; done
 
@@ -123,6 +135,95 @@ data:
       echo "set $(printf '%s' "$ex" | jq -r .providerId) to REQUIRED"
     done
 
+    # --- client scopes email and profile
+    # Keycloak refuses a login that asks for a scope the client does not have
+    # ("Invalid scopes: openid email profile"), and the realm import brought
+    # its own clientScopes list, so Keycloak never created the built-in OIDC
+    # scopes. Recreate them exactly as Keycloak does, then give them to the
+    # admin console's client. The console's login needs the email and
+    # email_verified claims; profile is what it asks for alongside them.
+    scopes="$kc/admin/realms/$realm/client-scopes"
+    scope_id() { api "$scopes" | jq -r --arg n "$1" '.[] | select(.name==$n) | .id'; }
+    # Keycloak's built-in mappers, claim by claim: in the ID token, the access
+    # token and userinfo. prop reads a column of the user table, attr a user
+    # attribute; both take (mapper name; source; claim; JSON type).
+    mappers() {
+      jq -n --arg scope "$1" '
+        def claim($m; $n; $a; $c; $t): {name: $n, protocol: "openid-connect", protocolMapper: $m,
+          config: {"user.attribute": $a, "claim.name": $c, "jsonType.label": $t,
+                   "id.token.claim": "true", "access.token.claim": "true",
+                   "userinfo.token.claim": "true", "introspection.token.claim": "true"}};
+        def prop($n; $a; $c; $t): claim("oidc-usermodel-property-mapper"; $n; $a; $c; $t);
+        def attr($n; $a; $c; $t): claim("oidc-usermodel-attribute-mapper"; $n; $a; $c; $t);
+        if $scope == "email" then [
+          prop("email"; "email"; "email"; "String"),
+          prop("email verified"; "emailVerified"; "email_verified"; "boolean")
+        ] else [
+          {name: "full name", protocol: "openid-connect", protocolMapper: "oidc-full-name-mapper",
+           config: {"id.token.claim": "true", "access.token.claim": "true",
+                    "userinfo.token.claim": "true", "introspection.token.claim": "true"}},
+          prop("username"; "username"; "preferred_username"; "String"),
+          prop("given name"; "firstName"; "given_name"; "String"),
+          prop("family name"; "lastName"; "family_name"; "String"),
+          attr("middle name"; "middleName"; "middle_name"; "String"),
+          attr("nickname"; "nickname"; "nickname"; "String"),
+          attr("profile"; "profile"; "profile"; "String"),
+          attr("picture"; "picture"; "picture"; "String"),
+          attr("website"; "website"; "website"; "String"),
+          attr("gender"; "gender"; "gender"; "String"),
+          attr("birthdate"; "birthdate"; "birthdate"; "String"),
+          attr("zoneinfo"; "zoneinfo"; "zoneinfo"; "String"),
+          attr("locale"; "locale"; "locale"; "String"),
+          attr("updated at"; "updatedAt"; "updated_at"; "long")
+        ] end'
+    }
+    for s in email profile; do
+      if [ -z "$(scope_id "$s")" ]; then
+        jq -n --arg n "$s" --argjson m "$(mappers "$s")" '{
+          name: $n, description: ("OpenID Connect built-in scope: " + $n),
+          protocol: "openid-connect",
+          attributes: {"include.in.token.scope": "true", "display.on.consent.screen": "true",
+                       "consent.screen.text": ("${" + $n + "ScopeConsentText}")},
+          protocolMappers: $m}' | api -X POST --data @- "$scopes" >/dev/null
+        echo "created client scope $s"
+      fi
+    done
+
+    # Default, not optional, for client `admin`: the console always needs these
+    # claims, and a default scope is granted whether or not the request names
+    # it. The client itself is made by the admin-secrets Job.
+    admin_id=$(client_uuid admin)
+    if [ -z "$admin_id" ]; then
+      echo "no client admin yet (admin-secrets makes it): its scopes are not set"
+    else
+      client="$kc/admin/realms/$realm/clients/$admin_id"
+      for s in email profile; do
+        if api "$client/default-client-scopes" | jq -e --arg n "$s" 'any(.[]; .name==$n)' >/dev/null; then
+          continue
+        fi
+        sid=$(scope_id "$s")
+        # An optional scope is only granted when the request names it: move it.
+        if api "$client/optional-client-scopes" | jq -e --arg n "$s" 'any(.[]; .name==$n)' >/dev/null; then
+          api -X DELETE "$client/optional-client-scopes/$sid" >/dev/null
+          echo "client admin: $s is no longer an optional scope"
+        fi
+        api -X PUT "$client/default-client-scopes/$sid" >/dev/null
+        echo "client admin: $s is a default scope"
+      done
+    fi
+
+    # And for clients made from here on, as on a stock Keycloak realm: express,
+    # admin and mwctl are all created with no scopes of their own, so the next
+    # one would hit the same wall. Keycloak reads these defaults only when a
+    # client is created, so no existing client changes.
+    defaults="$kc/admin/realms/$realm/default-default-client-scopes"
+    for s in email profile; do
+      if ! api "$defaults" | jq -e --arg n "$s" 'any(.[]; .name==$n)' >/dev/null; then
+        api -X PUT "$defaults/$(scope_id "$s")" >/dev/null
+        echo "realm default scope for new clients: $s"
+      fi
+    done
+
     # --- Google
     if ! kubectl get secret google-oauth >/dev/null 2>&1; then
       echo "no Secret google-oauth: Google sign-in not configured (just google-oauth)"
@@ -161,7 +262,7 @@ spec:
       annotations:
         # The script is a ConfigMap, which Flux doesn't see in the Job's spec:
         # bump this with every change to it, so the Job is replaced and runs.
-        homelab/script-run: "2"
+        homelab/script-run: "3"
     spec:
       serviceAccountName: keycloak-config
       restartPolicy: OnFailure
