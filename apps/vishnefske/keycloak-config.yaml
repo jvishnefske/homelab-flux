@@ -5,15 +5,38 @@
 #
 #   client scopes  the OpenID Connect scopes `email` and `profile`, with
 #                  Keycloak's own protocol mappers, and both as *default*
-#                  scopes of client `admin`. The realm was imported from a
-#                  realm JSON that lists clientScopes, so Keycloak left out
-#                  its built-in scopes, and a login asking for one Keycloak
-#                  does not know is refused: the console's
+#                  scopes of every client in the realm. The realm was
+#                  imported from a realm JSON that lists clientScopes, so
+#                  Keycloak left out its built-in scopes, and a login asking
+#                  for one Keycloak does not know is refused: every app's
 #                  `scope=openid email profile` came back as
-#                  error=invalid_scope. They are added to the realm's default
-#                  default-client-scopes too, which only affects clients made
-#                  later; the scopes of admin, mwctl, express, gerrit and
-#                  gitea are left alone.
+#                  error=invalid_scope (the admin console, and
+#                  equus-express's `Invalid scopes: openid profile email`).
+#                  They are added to the realm's default
+#                  default-client-scopes too, but that list is read only when
+#                  a client is created, so the clients that already exist are
+#                  named in the loop below and each gets the scopes itself.
+#   PKCE           `pkce.code.challenge.method=S256` on client `admin`, so an
+#                  authorization code is worthless without the verifier that
+#                  started the login. The console already sends S256, and
+#                  express was created with it. The other clients are
+#                  server-side logins whose libraries don't all send a
+#                  challenge (Gerrit's OAuth plugin, Gitea's goth), so
+#                  requiring it there would lock them out.
+#   express-admins the owner in the group equus-express's /admin needs
+#                  (express.yaml's policy, through client express's `groups`
+#                  claim). express-secrets makes the group and the membership,
+#                  but only on its first run: it stops as soon as Secret
+#                  express exists, so an owner user made afterwards never got
+#                  in. Here it converges on every run.
+#   owner account  a read-only report on whether the owner (OWNER_EMAIL, from
+#                  cluster-vars POMODORO_OWNER_EMAIL) can actually sign in:
+#                  the user exists, is enabled, has a verified email, has a
+#                  password, and has no required action pending. Nothing about
+#                  the user is changed and no secret or hash is printed. This
+#                  is the one thing the Job cannot fix for you: registration
+#                  is off and Google admits existing users only, so the
+#                  account is made by hand in the admin console.
 #   registration   turned off. The realm was imported with self-registration
 #                  on and no email verification, so anyone could make an
 #                  account in the realm Gerrit, Gitea and the admin console
@@ -189,14 +212,23 @@ data:
       fi
     done
 
-    # Default, not optional, for client `admin`: the console always needs these
-    # claims, and a default scope is granted whether or not the request names
-    # it. The client itself is made by the admin-secrets Job.
-    admin_id=$(client_uuid admin)
-    if [ -z "$admin_id" ]; then
-      echo "no client admin yet (admin-secrets makes it): its scopes are not set"
-    else
-      client="$kc/admin/realms/$realm/clients/$admin_id"
+    # Default, not optional, for every client that exists: each of these asks
+    # for `openid email profile` at login (admin.yaml, express.yaml's
+    # EQUUS_OIDC_SCOPES, monitoring.yaml's GF_AUTH_GENERIC_OAUTH_SCOPES,
+    # gerrit's and gitea's OAuth login), and a default scope is granted
+    # whether or not the request names it, while an optional one is granted
+    # only when it does. The realm default below reaches clients made later
+    # and nothing else, so each existing client is given the scopes here.
+    # Clients are made by the admin-secrets and express-secrets Jobs or by the
+    # realm import, never here; one this realm does not have is skipped.
+    # express's `groups` claim needs no scope: its mapper is on the client.
+    for c in admin mwctl express gerrit gitea pomodoro grafana; do
+      cid=$(client_uuid "$c")
+      if [ -z "$cid" ]; then
+        echo "no client $c in realm $realm: its scopes are not set"
+        continue
+      fi
+      client="$kc/admin/realms/$realm/clients/$cid"
       for s in email profile; do
         if api "$client/default-client-scopes" | jq -e --arg n "$s" 'any(.[]; .name==$n)' >/dev/null; then
           continue
@@ -205,12 +237,15 @@ data:
         # An optional scope is only granted when the request names it: move it.
         if api "$client/optional-client-scopes" | jq -e --arg n "$s" 'any(.[]; .name==$n)' >/dev/null; then
           api -X DELETE "$client/optional-client-scopes/$sid" >/dev/null
-          echo "client admin: $s is no longer an optional scope"
+          echo "client $c: $s is no longer an optional scope"
         fi
         api -X PUT "$client/default-client-scopes/$sid" >/dev/null
-        echo "client admin: $s is a default scope"
+        echo "client $c: $s added as a default scope"
       done
-    fi
+      # Printed whether anything changed or not: this is the set of scopes a
+      # login may ask for, which is what invalid_scope is about.
+      echo "client $c: default scopes $(api "$client/default-client-scopes" | jq -r '[.[].name] | sort | join(" ")')"
+    done
 
     # And for clients made from here on, as on a stock Keycloak realm: express,
     # admin and mwctl are all created with no scopes of their own, so the next
@@ -223,6 +258,96 @@ data:
         echo "realm default scope for new clients: $s"
       fi
     done
+
+    # --- PKCE on the admin console's client
+    # Without it an authorization code that leaks (a referrer, a proxy log, a
+    # shared machine's history) can be redeemed by whoever has it and the
+    # client secret. With S256 the token request must also prove it knows the
+    # verifier whose hash started the login. The console sends one already, so
+    # requiring it breaks nothing; express was created with it.
+    admin_id=$(client_uuid admin)
+    if [ -z "$admin_id" ]; then
+      echo "no client admin in realm $realm: PKCE is not set"
+    else
+      client="$kc/admin/realms/$realm/clients/$admin_id"
+      rep=$(api "$client")
+      if [ "$(printf '%s' "$rep" | jq -r '.attributes["pkce.code.challenge.method"] // empty')" = S256 ]; then
+        echo "client admin: PKCE S256 required"
+      else
+        # The client goes back exactly as it was read, with the one attribute
+        # added, so nothing depends on whether Keycloak merges the
+        # representation or replaces it. Two fields are dropped: a read masks
+        # the secret as `**********` and writing that back would leave the
+        # console holding a secret Keycloak no longer has, and the
+        # registration access token is minted per read.
+        printf '%s' "$rep" |
+          jq 'del(.secret, .registrationAccessToken) |
+              .attributes = ((.attributes // {}) + {"pkce.code.challenge.method": "S256"})' |
+          api -X PUT --data @- "$client" >/dev/null
+        echo "client admin: PKCE S256 now required"
+      fi
+    fi
+
+    # --- is the owner's account ready to sign in? (read-only)
+    # The admin console and the timer admit one person: the user whose
+    # verified email is OWNER_EMAIL. Registration is off and Google admits
+    # existing users only, so that user is made by hand in the admin console,
+    # and the Job cannot make it. What it can do is say what is missing.
+    # Nothing here changes the user: GET only, and only the *types* of the
+    # credentials are read, never a value or a hash.
+    owner_id=
+    if [ -z "${OWNER_EMAIL:-}" ]; then
+      echo "owner readiness: OWNER_EMAIL is empty (cluster-vars POMODORO_OWNER_EMAIL): not checked"
+    else
+      users="$kc/admin/realms/$realm/users"
+      owner=$(api "$users?exact=true&email=$(jq -rn --arg e "$OWNER_EMAIL" '$e|@uri')" | jq -c '.[0] // empty')
+      if [ -z "$owner" ]; then
+        echo "owner readiness: NOT ready, realm $realm has no user with email $OWNER_EMAIL"
+        echo "owner readiness: in the Keycloak admin console, realm $realm: Users > Add user, email $OWNER_EMAIL, Email verified on, then Credentials > Set password with Temporary off"
+      else
+        owner_id=$(printf '%s' "$owner" | jq -r .id)
+        # Types only ("password", "otp"): no value and no hash is fetched.
+        creds=$(api "$users/$owner_id/credentials" |
+          jq -r 'if length == 0 then "none" else ([.[].type] | sort | join(",")) end')
+        actions=$(printf '%s' "$owner" | jq -r '(.requiredActions // []) | join(",")')
+        printf '%s' "$owner" | jq -r --arg c "$creds" --arg a "${actions:-none}" \
+          '"owner readiness: \(.email) is user \(.username): enabled=\(.enabled) email_verified=\(.emailVerified) credentials=\($c) required_actions=\($a)"'
+        missing=
+        [ "$(printf '%s' "$owner" | jq -r .enabled)" = true ] || missing="$missing; turn Enabled on"
+        [ "$(printf '%s' "$owner" | jq -r .emailVerified)" = true ] || missing="$missing; turn Email verified on"
+        case ",$creds," in *,password,*) ;; *) missing="$missing; Credentials > Set password with Temporary off" ;; esac
+        [ -z "$actions" ] || missing="$missing; clear the required actions ($actions)"
+        if [ -z "$missing" ]; then
+          echo "owner readiness: ready, the owner can sign in with their Keycloak password"
+        else
+          echo "owner readiness: NOT ready, in the admin console realm $realm, user $(printf '%s' "$owner" | jq -r .username)${missing}"
+        fi
+      fi
+    fi
+
+    # --- the owner is in express-admins
+    # equus-express's /admin is for members of the group express-admins
+    # (express.yaml's policy, matched against the `groups` claim). The
+    # express-secrets Job sets this up, but it exits as soon as Secret express
+    # exists, so an owner user created after that first run never joined the
+    # group and got a 403 from /admin. Converge it here, where every spec
+    # change reruns.
+    groups="$kc/admin/realms/$realm/groups"
+    group_id() { api "$groups?exact=true&search=express-admins" | jq -r '[.[] | select(.name=="express-admins") | .id][0] // empty'; }
+    gid=$(group_id)
+    if [ -z "$gid" ]; then
+      api -X POST --data '{"name":"express-admins"}' "$groups" >/dev/null
+      gid=$(group_id)
+      echo "created group express-admins"
+    fi
+    if [ -z "$owner_id" ]; then
+      echo "express-admins: no owner user to add (see owner readiness above)"
+    elif api "$kc/admin/realms/$realm/users/$owner_id/groups" | jq -e 'any(.[]; .name=="express-admins")' >/dev/null; then
+      echo "express-admins: the owner is a member"
+    else
+      api -X PUT "$kc/admin/realms/$realm/users/$owner_id/groups/$gid" >/dev/null
+      echo "express-admins: the owner is now a member"
+    fi
 
     # --- Google
     if ! kubectl get secret google-oauth >/dev/null 2>&1; then
@@ -262,7 +387,7 @@ spec:
       annotations:
         # The script is a ConfigMap, which Flux doesn't see in the Job's spec:
         # bump this with every change to it, so the Job is replaced and runs.
-        homelab/script-run: "3"
+        homelab/script-run: "4"
     spec:
       serviceAccountName: keycloak-config
       restartPolicy: OnFailure
@@ -278,6 +403,9 @@ spec:
           command: [bash, /scripts/config.sh]
           env:
             - { name: HOME, value: /tmp }
+            # Flux substitutes this from the cluster-vars Secret (the
+            # ConfigMap above opts out of substitution; this Job does not).
+            - { name: OWNER_EMAIL, value: "${POMODORO_OWNER_EMAIL}" }
           volumeMounts:
             - { name: scripts, mountPath: /scripts, readOnly: true }
             - { name: tmp, mountPath: /tmp }

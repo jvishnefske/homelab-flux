@@ -89,6 +89,15 @@ user means regenerating both `updates-dictionary` and
   value. In Google Cloud Console the OAuth client needs the authorized
   redirect URI `https://auth.<SITE_HOST>/realms/vishnefske/broker/google/endpoint`.
   A rotated secret is applied by running `just google-oauth` again.
+  The same Job also gives every client in the realm the `email` and `profile`
+  scopes (the realm import left them out, so each app's
+  `scope=openid email profile` came back as `invalid_scope`), requires PKCE
+  S256 on client `admin`, keeps the owner in the group `express-admins`, and
+  prints whether the owner's account is ready to sign in. Its log is the
+  place to look when a login fails: `just keycloak-config` reruns it.
 - **Keycloak users**: the realm is imported without users, and self-registration
   is off, so create them in the admin console. The admin console admits only
   the owner email (`POMODORO_OWNER_EMAIL`), and it must be verified. The first account to log in to Gerrit becomes its administrator.
+  The `keycloak-config` Job's log says in one line whether that account is
+  usable (`owner readiness: ...`): enabled, email verified, a password set,
+  no required action pending. It only reports; it never changes the user.
