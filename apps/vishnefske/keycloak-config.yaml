@@ -29,9 +29,12 @@
 #                  That is the point: offering passkey *registration* from
 #                  the login page would let anyone who knows a username
 #                  enrol their own passkey on that account. A user without
-#                  one gets a dead end instead (Deny access, with the
-#                  message below), never a password prompt and never a
-#                  registration form.
+#                  one gets a dead end instead (Deny access), never a
+#                  password prompt and never a registration form. That dead
+#                  end carries NO custom message: it shows Keycloak's own
+#                  "Access denied", because a message naming the reason told
+#                  an unauthenticated visitor both that the identifier is a
+#                  real account and how that account signs in.
 #                  The two `Condition - credential` steps are what make it
 #                  correct rather than merely plausible. With passkeys
 #                  enabled the Username Form itself verifies a conditional-UI
@@ -118,12 +121,26 @@
 #                  administrator." rather than becoming an account. That
 #                  refusal is Keycloak's own behaviour for a flow without
 #                  create-user-if-unique, not something configured here.
-#                  `trustEmail` is on for google only: Google verifies the
-#                  addresses it asserts, and Automatically set existing user
-#                  refuses to link an email-matched account without it, which
-#                  would dead-end the one bootstrap path there is. Matching
-#                  is by email (duplicate emails are off, so an address picks
-#                  exactly one user).
+#                  `trustEmail` is OFF. Automatically set existing user links
+#                  an email-matched account when the provider is trusted OR
+#                  the brokered email is verified, and Google sends
+#                  `email_verified: true` for a normal account, so the link
+#                  works on that claim alone. Keeping trustEmail off keeps
+#                  that claim as a real check: what it now refuses is a Google
+#                  account whose address Google itself says is not verified.
+#                  Matching is by email (duplicate emails are off, so an
+#                  address picks exactly one user).
+#   brute force    the realm's brute-force detection, on. The dead end above
+#                  is a Keycloak login failure like any other, so without it
+#                  an identifier could be probed as often as anyone liked.
+#                  Temporary lockouts only (`permanentLockout` false,
+#                  `maxTemporaryLockouts` 0): a locked account always comes
+#                  back by itself, and a brute-force lockout does NOT block
+#                  the Google path (tested), so the owner can still sign in
+#                  and register a passkey while locked. That is what makes
+#                  this safe to turn on here: it throttles the only
+#                  unauthenticated input the realm has without ever being able
+#                  to shut the one bootstrap door.
 #   client scopes  the OpenID Connect scopes `email` and `profile`, with
 #                  Keycloak's own protocol mappers, and both as *default*
 #                  scopes of every client in the realm. The realm was
@@ -232,6 +249,52 @@ data:
       fi
     done
 
+    # --- brute-force detection
+    # The one thing an unauthenticated visitor can do to this realm is post an
+    # identifier. For a user with no passkey that ends in Deny access, which
+    # is a login failure like any other, so without this it could be repeated
+    # without limit. Keycloak counts failures per user and locks the user, not
+    # the address.
+    #   failureFactor 10          ten failures before the first lockout. A
+    #                             passkey login does not fail by accident, so
+    #                             ten is already far past anything genuine,
+    #                             and well under Keycloak's default of 30.
+    #   permanentLockout false    a lockout must always expire by itself. This
+    #                             realm has one human in it, and a permanent
+    #                             lockout that only the master-realm admin can
+    #                             clear is a worse outcome than a slow attack.
+    #   maxTemporaryLockouts 0    no number of temporary lockouts adds up to a
+    #                             permanent one, for the same reason.
+    #   waitIncrementSeconds 60   the wait grows a minute at a time, so a real
+    #                             person who tripped it waits a minute.
+    #   maxFailureWaitSeconds 900 and it stops growing at fifteen minutes,
+    #                             which is the cap on how long anyone can be
+    #                             kept out.
+    #   quickLoginCheck           two failures closer together than
+    #     1000ms / 60s            quickLoginCheckMilliSeconds lock the account
+    #                             for minimumQuickLoginWaitSeconds right away.
+    #                             This is what actually blunts scripted
+    #                             probing: it bites at machine speed long
+    #                             before failureFactor does.
+    # A locked user can still sign in with Google and register a passkey: the
+    # brute-force check guards this realm's own authentication, not the broker
+    # path (tested). So this can never shut the bootstrap door.
+    want_bf=$(jq -n '{
+      bruteForceProtected: true,
+      permanentLockout: false,
+      maxTemporaryLockouts: 0,
+      failureFactor: 10,
+      waitIncrementSeconds: 60,
+      maxFailureWaitSeconds: 900,
+      quickLoginCheckMilliSeconds: 1000,
+      minimumQuickLoginWaitSeconds: 60}')
+    have_bf=$(api "$kc/admin/realms/$realm" |
+      jq --argjson w "$want_bf" '[to_entries[] | select(.key | IN($w | keys[]))] | from_entries')
+    if [ "$(printf '%s' "$have_bf" | jq -cS .)" != "$(printf '%s' "$want_bf" | jq -cS .)" ]; then
+      printf '%s' "$want_bf" | api -X PUT --data @- "$kc/admin/realms/$realm" >/dev/null
+      echo "brute-force detection on (10 failures, temporary lockouts only, 60s increment to a 15m cap, quick-login check at 1s)"
+    fi
+
     # --- WebAuthn passwordless policy, and passkeys in the identifier field
     # Only the *passwordless* policy matters here: the two-factor one
     # (webAuthnPolicy*, no "Passwordless") belongs to a second-factor key
@@ -272,14 +335,21 @@ data:
     forms="passwordless forms"
     sub_yes="passwordless passkey"
     sub_no="passwordless no passkey"
-    deny_msg="No passkey on this account yet. Sign in with Google to set one up."
     # "no passkey has been used yet in this login": turns the passkey step off
     # once one has been, and turns the dead end on when none ever was.
     not_yet='{"credentials":"webauthn-passwordless","included":"false"}'
 
+    # Deny access is left with NO denyErrorMessage, so it falls back to
+    # Keycloak's own `access-denied` ("Access denied"). It used to carry
+    # "No passkey on this account yet. Sign in with Google to set one up.",
+    # which told an unauthenticated visitor that the identifier they typed is a
+    # real account AND how that account signs in. The message has to be absent
+    # rather than empty: the authenticator only falls back on a null value, so
+    # a configured empty string renders an empty error instead.
+    #
     # level:requirement:provider-or-subflow-alias:authenticator-config
     want_flow=$(jq -rn --arg forms "$forms" --arg yes "$sub_yes" --arg no "$sub_no" \
-      --argjson n "$not_yet" --arg d "$deny_msg" '
+      --argjson n "$not_yet" '
       [ "0:ALTERNATIVE:auth-cookie:-",
         "0:ALTERNATIVE:identity-provider-redirector:-",
         "0:ALTERNATIVE:\($forms):-",
@@ -290,7 +360,7 @@ data:
         "2:REQUIRED:webauthn-authenticator-passwordless:-",
         "1:CONDITIONAL:\($no):-",
         "2:REQUIRED:conditional-credential:\($n | tojson)",
-        "2:REQUIRED:deny-access-authenticator:\({denyErrorMessage: $d} | tojson)"
+        "2:REQUIRED:deny-access-authenticator:-"
       ] | join("\n")')
 
     # The shape as it actually is, with each authenticator config resolved, so
@@ -373,7 +443,7 @@ data:
       setreq "$sub_yes" conditional-credential REQUIRED
       mkexec "$sub_yes" webauthn-authenticator-passwordless
       setreq "$sub_yes" webauthn-authenticator-passwordless REQUIRED
-      mkflow "$forms" "$sub_no" "No passkey was used: stop, and say what to do"
+      mkflow "$forms" "$sub_no" "No passkey was used: stop, and say nothing about why"
       setreq "$forms" "$sub_no" CONDITIONAL
       mkexec "$sub_no" conditional-credential
       setreq "$sub_no" conditional-credential REQUIRED
@@ -381,8 +451,7 @@ data:
       setreq "$sub_no" deny-access-authenticator REQUIRED
       setcfg "$sub_yes" conditional-credential passkey-not-yet-used "$not_yet"
       setcfg "$sub_no" conditional-credential no-passkey-used "$not_yet"
-      setcfg "$sub_no" deny-access-authenticator no-passkey-dead-end \
-        "$(jq -n --arg d "$deny_msg" '{denyErrorMessage: $d}')"
+      # Deny access gets no config on purpose: see want_flow above.
 
       got=$(api "$flows/$(uri "$flow")/executions" |
         jq -r '.[] | [(.level|tostring), .requirement, (.providerId // .displayName),
@@ -689,18 +758,16 @@ data:
       kubectl get secret google-oauth -o jsonpath='{.data.client-secret}' | base64 -d > /tmp/gsecret
       [ -s /tmp/gid ] && [ -s /tmp/gsecret ] || { echo "Secret google-oauth has no client-id or client-secret" >&2; exit 1; }
       # The body goes in on stdin: the secret never appears in argv.
-      # trustEmail is on for google alone, because Google verifies the
-      # addresses it asserts and this realm's accounts ARE Google addresses.
-      # What it changes: "Automatically set existing user" will link an
-      # email-matched account on Google's word alone, and the local
-      # `emailVerified` is set from the provider. It is not needed to make the
-      # bootstrap work -- Google sends `email_verified: true` for a normal
-      # account, which satisfies the link on its own (tested) -- so the one
-      # case it actually covers is a Google account whose address Google says
-      # is NOT verified. That is the trade: turning it off keeps Google's own
-      # `email_verified` as a check, at the cost of refusing such an account.
+      # trustEmail is OFF. "Automatically set existing user" links an
+      # email-matched account when the provider is trusted OR the brokered
+      # email is verified, and Google sends `email_verified: true` for a normal
+      # account, so the link works on that claim alone (tested, both ways).
+      # Leaving trustEmail off keeps that claim as a real check: the one case
+      # it now refuses is a Google account whose address Google itself says is
+      # not verified, which is exactly the case that should not silently take
+      # over a local account.
       body=$(jq -n --rawfile id /tmp/gid --rawfile s /tmp/gsecret --arg f "$ffa" '{
-        alias: "google", providerId: "google", enabled: true, trustEmail: true,
+        alias: "google", providerId: "google", enabled: true, trustEmail: false,
         firstBrokerLoginFlowAlias: $f,
         config: {clientId: ($id | rtrimstr("\n")), clientSecret: ($s | rtrimstr("\n")), syncMode: "IMPORT"}}')
       rm -f /tmp/gid /tmp/gsecret
@@ -708,10 +775,10 @@ data:
       # always push the current values (a rotated secret is applied).
       if [ "$(code "$kc/admin/realms/$realm/identity-provider/instances/google")" = 200 ]; then
         printf '%s' "$body" | api -X PUT --data @- "$kc/admin/realms/$realm/identity-provider/instances/google" >/dev/null
-        echo "Google identity provider updated (first login: $ffa, trustEmail on)"
+        echo "Google identity provider updated (first login: $ffa, trustEmail off)"
       else
         printf '%s' "$body" | api -X POST --data @- "$kc/admin/realms/$realm/identity-provider/instances" >/dev/null
-        echo "Google identity provider created (first login: $ffa, trustEmail on)"
+        echo "Google identity provider created (first login: $ffa, trustEmail off)"
       fi
     else
       echo "no Secret google-oauth: Google sign-in not configured (just google-oauth)"
@@ -790,7 +857,7 @@ spec:
       annotations:
         # The script is a ConfigMap, which Flux doesn't see in the Job's spec:
         # bump this with every change to it, so the Job is replaced and runs.
-        homelab/script-run: "5"
+        homelab/script-run: "6"
     spec:
       serviceAccountName: keycloak-config
       restartPolicy: OnFailure

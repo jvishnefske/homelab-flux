@@ -112,10 +112,19 @@ user means regenerating both `updates-dictionary` and
     owner has no passkey. After that, the passkey is the login and Google
     stays as the backup.
   - A user who has no passkey yet and types their identifier gets a dead end
-    ("No passkey on this account yet. Sign in with Google to set one up."),
-    never a password prompt. That is deliberate: offering passkey
-    *registration* from the login page would let anyone who knows a username
-    enrol their own passkey on that account.
+    — Keycloak's plain **"Access denied"** — never a password prompt. That is
+    deliberate twice over: offering passkey *registration* from the login page
+    would let anyone who knows a username enrol their own passkey on that
+    account, and a message explaining the refusal would tell an
+    unauthenticated visitor that the identifier is a real account and how it
+    signs in. So the page says nothing useful. **If you hit this, you have no
+    passkey yet: use Sign in with Google.**
+  - **Brute-force detection is on**, with temporary lockouts only. Ten
+    failures, or two in quick succession, lock the account for a minute,
+    growing a minute at a time to a fifteen-minute cap, and it always expires
+    by itself. A locked account can still sign in with Google and register a
+    passkey — the lockout guards this realm's own authentication, not the
+    broker path — so being locked out never closes the way back in.
   - Any user who has a passkey or a Google identity has their `password`
     credential deleted by the Job. A user with neither keeps what they have,
     because removing it would leave them no way in; the Job logs that instead.
