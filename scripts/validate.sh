@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # What the `validate` check runs: build every path a Flux Kustomization in
 # clusters/homelab applies, substitute placeholder cluster-vars the way Flux
-# does, and check the objects against the Kubernetes and CRD schemas. Then a
-# syntax check of the Ansible playbook. Needs kustomize, kubeconform, python3
+# does, and check the objects against the Kubernetes and CRD schemas. Then
+# shellcheck on every shell script carried in a ConfigMap, and a syntax check
+# of the Ansible playbook. Needs kustomize, kubeconform, shellcheck, python3
 # with PyYAML and ansible-playbook (with ansible/requirements.yml) on PATH.
 #
 #   scripts/validate.sh            # from anywhere in the checkout
@@ -42,6 +43,41 @@ while IFS=$'\t' read -r name path sub; do
   kubeconform -strict -summary -ignore-missing-schemas \
     -schema-location default -schema-location "$catalog" "$out" || status=1
 done < <($subst kustomizations "$repo/clusters/homelab")
+
+# Shell scripts that live in a ConfigMap and are run by a Job (keycloak-config,
+# admin-secrets, express-secrets, ...). They are the part of this repo that
+# actually executes, and nothing else here looks at them: a typo reaches the
+# cluster as a failed Job, and in keycloak-config's case as a realm that
+# cannot be signed in to. shellcheck at its default severity, warnings and all.
+echo "== shellcheck: scripts carried in ConfigMaps"
+mkdir -p "$work/sh"
+python3 - "$repo" "$work/sh" <<'PY'
+import pathlib, sys, yaml
+repo, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+for src in sorted(list(repo.glob("apps/**/*.yaml")) + list(repo.glob("infrastructure/**/*.yaml"))):
+    try:
+        docs = list(yaml.safe_load_all(src.read_text()))
+    except yaml.YAMLError as e:
+        print(f"   {src.relative_to(repo)}: not valid YAML: {e}")
+        raise SystemExit(1)
+    for d in docs:
+        if not isinstance(d, dict) or d.get("kind") != "ConfigMap":
+            continue
+        name = (d.get("metadata") or {}).get("name", "unnamed")
+        for key, body in (d.get("data") or {}).items():
+            if key.endswith(".sh") and isinstance(body, str):
+                p = out / f"{src.stem}.{name}.{key}"
+                p.write_text(body)
+                print(f"   {src.relative_to(repo)} ConfigMap/{name} {key}")
+PY
+[[ ${PIPESTATUS[0]} -eq 0 ]] || status=1
+shopt -s nullglob
+scripts=("$work/sh"/*)
+if [[ ${#scripts[@]} -eq 0 ]]; then
+  echo "   no ConfigMap shell scripts found, which means this check stopped working"; status=1
+else
+  shellcheck --shell=bash --external-sources --source-path=/dev/null "${scripts[@]}" || status=1
+fi
 
 echo "== ansible/cluster.yml"
 (cd "$repo/ansible" && ansible-playbook --syntax-check cluster.yml) || status=1
