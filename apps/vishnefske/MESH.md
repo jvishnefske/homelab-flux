@@ -6,7 +6,7 @@ maps each connection to a role.
 
 | endpoint | who | auth |
 |---|---|---|
-| `tls/mesh.updates.<SITE_HOST>:443` | KD240 routers (`kd240-<id>`), tools (`tool-<id>`) | client cert from the **Zenoh CA**, CN in the ACL |
+| `tls/mesh.updates.<SITE_HOST>:443` | KD240 routers (`kd240-<id>`), tools (`tool-<id>`) | client cert from the **Zenoh CA**: a board needs only that, a tool also needs its CN in the ACL |
 | `wss://updates.<SITE_HOST>/mesh` | browser (web client, W4c) | none: the ACL's `browser` subject is the only gate. **Not enabled** (`mesh/ws.yaml`) |
 
 On the tls endpoint, Traefik passes the TLS stream through by SNI
@@ -126,22 +126,34 @@ The design's TPM CA on the Wyse (`edge-ca init-zenoh`) can replace this
 later: issue a new router cert, re-enrol the boards and tools, then swap
 the Secret.
 
-## Enrolling and revoking (a PR)
+## Enrolling and revoking
 
 Zenoh sees only the cert's **CN**. It ignores the OU, so the role is in
-the CN, and the ACL lists every CN:
+the CN. Boards are admitted by the CA, operators by name:
 
-- **Enroll:** add the CN to the `kd240` or `tool` subject in
-  `mesh/zenohd.json5`, one per line. The new ConfigMap hash rolls the pod.
-  The `*-UNENROLLED` placeholders may stay or go once a list has a real
-  CN. A list must never be empty, because zenohd refuses to start. The
-  placeholders grant nothing in practice, because `mw-pki` can't issue
-  them: ids are `[a-z0-9-]` only.
-- **Revoke:** remove the line. There is no CRL. A CA-valid cert whose CN is
-  not listed still completes the TLS handshake, but every message is denied
-  (verified, see below).
-- **Keep the lists disjoint.** Across subjects, any allow wins, so a CN in
-  both lists would get both roles.
+- **A board: nothing to do here.** The `kd240` subject has no
+  `cert_common_names`, so that property is a wildcard and the subject
+  matches every mTLS link whatever its CN. Admission is trust in the mesh
+  CA, and the gate is enrolment: `mwctl enroll` calls the admin server's
+  `POST /api/enroll`, which only the owner's verified Keycloak account may
+  call (ADMIN-TPM.md). So a new board needs no PR and no pod roll — which
+  an ACL edit would force, because the ConfigMap generator hash-suffixes
+  the name.
+- **An operator: a PR.** Add the `tool-<id>` CN to the `tool` subject in
+  `mesh/zenohd.json5`, one per line; the new ConfigMap hash rolls the pod.
+  The list must not be empty: the field is a non-empty vec, so zenohd
+  rejects `cert_common_names: []`, and dropping the field instead would
+  admit every mesh-CA cert as a tool.
+- **Revocation is by expiry only.** There is no CRL and no OCSP. Leaf
+  certs last 365 days and `close_link_on_expiration` drops a link when its
+  cert expires. To cut a cert off sooner, rotate the mesh CA and re-enrol,
+  or put an explicit `cert_common_names` list back on the `kd240` subject.
+- **Operators also hold the board rules.** A `tool-<id>` cert matches the
+  `kd240` subject as well, and across subjects any allow wins (the other
+  subject's deny does not veto it), so a tool gets `kd-announce`,
+  `kd-queries-in`, `kd-replies`, `kd-publish` and `kd-subscribers` on top
+  of `p-tool`'s rules. That is acceptable only because every cert this CA
+  issues is the owner's. Notably a tool may now put `app/proc/*/state`.
 - Ids are not credentials, and this repo is public. Use opaque ids.
 
 ## DNS
@@ -168,8 +180,11 @@ and gets nothing.
 | role | may | may not |
 |---|---|---|
 | `kd240` | declare queryables on `@mw/node/*/sys/**`, be queried there and reply; put `app/proc/*/state`, `app/telemetry/**`; receive tools' subscriptions to those keys (`kd-subscribers`) | query anything; `app/unit/**` writes; `sys/trust/claim`; subscribe |
-| `tool` | query the per-node keys below; see queryables and replies; subscribe to and receive `app/proc/*/state`, `app/telemetry/**` | bare `sys/*`; `sys/trust/claim`; `sys/log` or any unlisted key; any put (`app/proc/*/cmd`, `/program`, `app/unit/**`) |
+| `tool` | query the per-node keys below; see queryables and replies; subscribe to and receive `app/proc/*/state`, `app/telemetry/**`; everything `kd240` may do, because a tool cert matches that subject too | bare `sys/*`; `sys/trust/claim`; `sys/log` or any unlisted key; puts on `app/proc/*/cmd`, `/program`, `app/unit/**` |
 | `browser` | probe only: query `sys/info`, `sys/manifest`, `sys/manifest/cm`, `sys/trust/info` (per node) | everything else: `loader/*`, `payload/*`, `fw/*`, `trust/claim`, `app/**`; any put |
+
+A `kd240` cert is any cert from the mesh CA (the subject has no CN list),
+so the `kd240` row is the floor for every mTLS link, `tool` included.
 
 The tool keys (all `@mw/node/*/…`) are `sys/info`, `sys/board`,
 `sys/manifest`, `sys/manifest/cm`, `sys/peers`, `sys/trust/info`,
@@ -211,9 +226,9 @@ placeholder: no such key exists yet.
 
 The check runs `mesh/zenohd.json5` in a real zenohd on loopback, with
 throwaway certs. Those are two CAs: the "zenoh" CA signs the server cert
-(SAN `localhost`), `kd240-t1`, `tool-t1` and `rogue-t1` (a valid CA but an
-unlisted CN), and an unrelated CA signs `other-t1`. The live file is never
-modified.
+(SAN `localhost`), `kd240-t1`, `tool-t1` and `unlisted-t1` (a valid CA and
+a CN in no list, so an ordinary board), and an unrelated CA signs
+`other-t1`. The live file is never modified.
 
 Prerequisites:
 
@@ -237,10 +252,11 @@ The two levels:
   clients of the router, and once behind a second zenohd that links to it
   router-to-router with `kd240-t1`, the KD240's way.
 
-The test CNs (`kd240-t1`, `tool-t1`) are added to each subject's list
-next to whatever is enrolled, and level 3 also adds the `observer-t1`
-subject. That needs `id: "<role>", ... cert_common_names: [` on one line,
-and `rules: [`, `subjects: [` and `policies: [` alone on their lines.
+Only `tool-t1` is added to a subject's list, next to whatever is
+enrolled, and level 3 also adds the `observer-t1` subject. That needs
+`id: "tool", ... cert_common_names: [` on one line, and `rules: [`,
+`subjects: [` and `policies: [` alone on their lines. `kd240-t1` and
+`unlisted-t1` need no entry: the `kd240` subject matches any mesh-CA link.
 
 Environment variables:
 - `CONF=<file>` checks another copy of `zenohd.json5`.
@@ -258,6 +274,12 @@ router. The cases cover every key in `tool-query` and `ws-query`
 positively, from a list written in the test, so a typo in a config key
 fails.
 
+**These numbers were measured before the `kd240` subject dropped its CN
+list.** The case count is the same, but the expectations that changed with
+CA trust (the "7 unlisted" cases, the tool's `app/proc/*/state` put, and
+what the tool receives) have not been re-run against a real zenohd. Run
+`check.sh --acl` before trusting this section again.
+
 Each put is checked against `observer-t1`, a subject that check.sh adds
 for the test alone and that may receive `app/**`. Without it, a denied put
 would have nobody permitted to receive it, and the case could never fail.
@@ -271,21 +293,21 @@ Mutations (`CONF=` copies) fail as they should:
 - A typo in a `tool-query` or `ws-query` key fails that key's case.
 - `loader/begin` and `payload/start` put back into `ws-query`, with
   `trust/info` taken out: the three matching ws cases fail in both modes.
-- A copy with the placeholders replaced by real CNs passes, so the check
-  works on an enrolled config.
 
 1. **Handshakes.**
-   - A listed CN completes TLS 1.3.
+   - A cert from the mesh CA completes TLS 1.3.
    - With no client cert, the server sends `certificate required`. Under
      TLS 1.3 that alert comes after the handshake, on the first read.
    - A cert from the other CA gets `unknown ca`.
-   - `rogue-t1` (right CA, unlisted CN) completes the handshake. The router
-     logs "did not match any configured ACL subject. Default permission
-     `Deny`", and that cert can do nothing:
-     - its queries get no reply;
-     - it receives no publications;
-     - its queryable stays invisible to tools.
-   - A server `cert` holding only the leaf, as `edge-ca` writes it, works.
+   - `unlisted-t1` (right CA, CN in no list) completes the handshake and is
+     an ordinary board. Under the earlier CN-list config it matched no
+     subject, the router logged "did not match any configured ACL subject.
+     Default permission `Deny`", and it could do nothing: no reply to its
+     queries, no publications received, its queryable invisible to tools.
+     Now only the limits of the `kd240` role apply, so it still cannot
+     query and cannot subscribe, but it may announce a queryable and put
+     `app/proc/*/state`.
+   - A server `cert` holding only the leaf, as `mw-pki` writes it, works.
      No chain is needed, because the Zenoh CA is the root.
 2. **ws** upgrades on `/mesh` with no cert. Any path is accepted.
 3. **Error replies (case 8): delivered.** A device's `reply_err` reaches
@@ -320,8 +342,8 @@ Mutations (`CONF=` copies) fail as they should:
    is outside this ACL.
 7. **Denies.**
    - `app/unit/**` puts, in both directions, are dropped.
-   - `app/proc/*/cmd` puts from a tool, the rogue or the browser never reach
-     a device.
+   - `app/proc/*/cmd` puts from a tool, an unlisted board or the browser
+     never reach a device.
    - The browser receives no state, and its put on `state` never reaches a
      tool.
    - A session's own puts reach that session's own subscribers inside the
@@ -349,9 +371,17 @@ Mutations (`CONF=` copies) fail as they should:
   (`externalTrafficPolicy: Local`).
 
   This is one reason ws ships disabled.
-- **A CN cannot be bound to a zid16.** A valid `kd240` cert can declare
-  another node's keys. Closing that needs per-device rules.
-- **There is no revocation besides the CN list.**
+- **A CN cannot be bound to a zid16.** Any cert from the mesh CA can
+  declare any node's keys, now that the `kd240` subject does not look at
+  the CN at all. Closing that needs per-device rules.
+- **Revocation is by expiry only: no CRL, no OCSP.** A 365-day leaf stays
+  good for up to a year. Cutting one off sooner means rotating the mesh CA
+  and re-enrolling, or putting an explicit `cert_common_names` list back on
+  the `kd240` subject.
+- **A compromised board cert is a board, and a tool cert is also a board.**
+  Admission rests entirely on the mesh CA and on `/api/enroll` being
+  reachable only by the owner's verified Keycloak account, so the admin
+  pod's signing path (ADMIN-TPM.md) is now the whole gate.
 - **The NetworkPolicy is untested.** If Traefik's connections don't come
   from the labelled pods, both routes stay closed. The post-deploy check
   would show that.

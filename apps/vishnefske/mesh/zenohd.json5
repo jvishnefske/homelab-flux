@@ -69,14 +69,34 @@
         "@mw/node/*/sys/trust/info"] },
     ],
     subjects: [
-      // One CN per line, `<role>-<id>` as `edge-ca issue --ou <role> <id>`
-      // makes it. CN lists must stay disjoint. Keep `id: "...", ...
-      // cert_common_names: [` on one line: check.sh adds its test CNs there.
-      // The *-UNENROLLED placeholders keep each list non-empty (zenohd needs
-      // that) and can never be issued: edge-ca ids are [a-z0-9-] only.
-      { id: "kd240", link_protocols: ["tls"], cert_common_names: [
-        "kd240-f08c355fb89b0323",
-      ] },
+      // Boards are admitted by trust in the mesh CA alone: with no
+      // cert_common_names that property is a wildcard, so this subject
+      // matches every mTLS link whatever its certificate's CN. The gate is
+      // enrolment, not this file: `mwctl enroll` calls the admin server's
+      // POST /api/enroll, which only the owner's verified Keycloak account
+      // may call, and which signs the CSR through the mesh CA. A new board
+      // therefore needs no edit here, and no pod roll either, which an edit
+      // would force (the ConfigMap generator hash-suffixes the name).
+      //
+      // Revocation is by expiry only: leaves are valid 365 days, there is
+      // no CRL and no OCSP, and close_link_on_expiration (above) drops a
+      // link when its certificate expires. To cut one off sooner, rotate
+      // the mesh CA and re-enrol, or put an explicit cert_common_names
+      // list back here.
+      //
+      // Consequence: a `tool-<id>` certificate matches this subject too,
+      // and across subjects any allow wins (the other subject's deny does
+      // not veto it), so operators now also get the board rules
+      // (kd-announce, kd-queries-in, kd-replies, kd-publish,
+      // kd-subscribers) on top of p-tool's. That is acceptable only
+      // because every certificate this CA issues is the owner's.
+      { id: "kd240", link_protocols: ["tls"] },
+      // Operators stay enumerated: one CN per line, `tool-<id>` as
+      // enrolment issues it. The list must not be empty -- zenohd rejects
+      // an empty one (the field is a non-empty vec), so a subject with no
+      // operator left has to lose the field, which would admit everyone.
+      // Keep `id: "...", ... cert_common_names: [` on one line: check.sh
+      // adds its test CN there.
       { id: "tool", link_protocols: ["tls"], cert_common_names: [
         "tool-19cf3637",
       ] },

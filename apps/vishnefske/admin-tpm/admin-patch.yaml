@@ -27,6 +27,27 @@ spec:
           env:
             - { name: MW_PKI_KEY, value: zenoh-ca } # key label in the token
             - { name: MW_PKI_CA, value: /etc/mw-pki/ca.crt }
+            # The allowlist for `/api/enroll --profile router`: the DNS names
+            # the admin server may put in a router (serverAuth) certificate,
+            # comma-separated. Unset or empty and it refuses the profile
+            # outright, so the mesh router cannot be issued a certificate at
+            # all. The allowlist decides, not the request: a name the caller
+            # asks for that is not here is refused, however well-formed the
+            # CSR and whoever the Keycloak token belongs to.
+            #
+            # Only the public name belongs here. Nothing inside the cluster
+            # dials the mesh router over tls/: both paths to it come through
+            # Traefik, the tls one as SNI passthrough (mesh/zenohd.yaml,
+            # IngressRouteTCP HostSNI `mesh.updates.${SITE_HOST}`, so Traefik
+            # never terminates and never checks the name) and the ws one as
+            # plain ws to mesh-zenohd:8000 (mesh/ws.yaml, and not enabled).
+            # The only in-cluster zenoh client is mw-updates, and it dials
+            # tcp/updates-zenohd:7447, the release channel's own router
+            # (updates.yaml), not this one. The router pod's NetworkPolicy
+            # admits only kube-system's Traefik pods anyway, so a Service-DNS
+            # name would not work even if it were listed. Must stay equal to
+            # that HostSNI and to the SAN in Secret zenohd-tls (MESH.md).
+            - { name: ROUTER_NAMES, value: "mesh.updates.${SITE_HOST}" }
             - { name: PKCS11_TOKEN, value: edge-ca } # token label
             - { name: TPM2_PKCS11_STORE, value: /var/lib/tpm2-pkcs11 }
             - { name: TPM2_PKCS11_TCTI, value: "device:/dev/tpmrm0" }

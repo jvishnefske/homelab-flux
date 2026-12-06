@@ -10,7 +10,7 @@ which runs `edge-ca` as root on the host. They don't need this.)
 |---|---|
 | `admin-tpm/kustomization.yaml` | a kustomize `Component` (resources and patches below) |
 | `admin-tpm/device-plugin.yaml` | DaemonSet `tpm-device-plugin` ([squat/generic-device-plugin](https://github.com/squat/generic-device-plugin), pinned by digest) on the Wyse: advertises `/dev/tpmrm0` as the resource `squat.ai/tpmrm` |
-| `admin-tpm/admin-patch.yaml` | patches Deployment `admin`: pinned to the Wyse, requests one `squat.ai/tpmrm`, mounts the tpm2-pkcs11 store (read-only) and the Zenoh CA certificate from the host, sets the `mw-pki` environment, and takes `MW_PKI_PIN` from Secret `admin` |
+| `admin-tpm/admin-patch.yaml` | patches Deployment `admin`: pinned to the Wyse, requests one `squat.ai/tpmrm`, mounts the tpm2-pkcs11 store (read-only) and the Zenoh CA certificate from the host, sets the `mw-pki` environment and `ROUTER_NAMES`, and takes `MW_PKI_PIN` from Secret `admin` |
 
 The admin container stays unprivileged: same uid 1000, no capabilities,
 read-only root. The device plugin hands it the one device node and nothing
@@ -57,6 +57,15 @@ the TPM this way, and the patch follows it:
 | user PIN | `/persist/secrets/edge-ca.pin`, root only | `MW_PKI_PIN` from Secret `admin`, key `MW_PKI_PIN` |
 | SO PIN | `/persist/edge-ca/so.pin` | not mounted |
 | Zenoh CA certificate | `/persist/edge-ca/zenoh/ca.crt`, 0644 (`edge-ca init-zenoh`) | `/etc/mw-pki/ca.crt`; `MW_PKI_CA` |
+
+`admin-patch.yaml` also sets `ROUTER_NAMES`, which is not about the TPM:
+it is the allowlist of DNS names `/api/enroll --profile router` may put in
+a router (serverAuth) certificate, comma-separated. Unset or empty and the
+server refuses that profile outright, so the mesh router cannot be issued a
+certificate at all. The allowlist decides, not the request. It holds only
+`mesh.updates.${SITE_HOST}`, because nothing inside the cluster dials the
+mesh router over `tls/` (MESH.md, "Certificates"), and it must stay equal to
+the `HostSNI` in `mesh/zenohd.yaml` and to the SAN in Secret `zenohd-tls`.
 
 The image (`nix/images.nix` in vishnefske.com) sets `MW_PKI_BIN`,
 `PKCS11_MODULE` and `TPM2_PKCS11_TCTI`. Its module is `tpm2-pkcs11-esapi`,
