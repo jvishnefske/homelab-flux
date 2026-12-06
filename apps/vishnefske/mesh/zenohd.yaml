@@ -3,10 +3,17 @@
 # tls/mesh.updates.${SITE_HOST}:443, mutual TLS only: Traefik passes the
 # TLS stream through by SNI and zenohd verifies the client cert against the
 # Zenoh CA (`edge-ca init-zenoh` on the Wyse; not the NATS CA). Its ACL
-# (zenohd.json5) maps the cert's CN to a role.
+# (zenohd.json5) gives any cert from that CA the board role, and the listed
+# CNs the tool role on top.
 #
-# Secret (managed by `sudo edge-ca` on the Wyse, not by Flux):
-#   zenohd-tls  ca (Zenoh CA), cert (server, full chain), key
+# Secret (not managed by Flux): zenohd-tls, with ca (the Zenoh CA), cert
+# (the router's certificate and the CA, the chain it presents) and key. It is
+# made from one enrolment on an operator's machine --
+# `mwctl key new --p256 <dir>/router.key` then `mwctl enroll --profile router
+# --cn mesh.updates.${SITE_HOST} --dns mesh.updates.${SITE_HOST}` -- whose
+# files are piped into `kubectl create secret generic zenohd-tls`. The key is
+# made where it is used and the CA never sees it; the admin server signs only
+# the names in its own ROUTER_NAMES (admin-tpm/admin-patch.yaml).
 apiVersion: apps/v1
 kind: Deployment
 metadata:

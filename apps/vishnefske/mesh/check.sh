@@ -20,6 +20,12 @@
 #   ./check.sh                     level 2
 #   ./check.sh --acl V/bin/python  levels 2 and 3
 #
+# The test router listens on 17447 (tls) and 18000 (ws); CHECK_TLS_PORT and
+# CHECK_WS_PORT move it. The mTLS listener is on both 127.0.0.1 and [::1],
+# because a Zenoh client given `tls/localhost` tries only the first address
+# getaddrinfo returns, which on many hosts is ::1 (level 3 would otherwise
+# fail with "Unable to connect to any of [tls/localhost:...]").
+#
 # The live zenohd.json5 is never modified. KEEP=1 keeps the work dir
 # (certs, configs, zenohd logs); WORK=<dir> puts it there (absent or empty;
 # CONF=<file> checks another copy of zenohd.json5).
@@ -61,8 +67,9 @@ ok()   { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
 
 # ---- certificates -----------------------------------------------------
-# zenoh CA: server (SAN localhost, serverAuth), kd240-t1, tool-t1 and
-# rogue-t1 (valid, but in no CN list), observer-t1 (level 3 only).
+# zenoh CA (the mesh CA): server (SAN localhost, serverAuth), kd240-t1,
+# tool-t1 and unlisted-t1 (valid, CN in no list, so an ordinary board: the
+# kd240 subject matches any mesh-CA link), observer-t1 (level 3 only).
 # other CA: other-t1.
 c=$work/certs
 mkdir -p "$c"
@@ -88,36 +95,40 @@ leaf() { # leaf <ca> <cn> <eku> [san]
 ca zenoh-ca
 ca other-ca
 leaf zenoh-ca server serverAuth DNS:localhost
-for cn in kd240-t1 tool-t1 rogue-t1 observer-t1; do leaf zenoh-ca $cn clientAuth; done
+for cn in kd240-t1 tool-t1 unlisted-t1 observer-t1; do leaf zenoh-ca $cn clientAuth; done
 leaf other-ca other-t1 clientAuth
-# The Secret's layout as `edge-ca server --profile zenoh` writes it
-# (zenohd-tls: ca, cert = the leaf alone, the CA being the root; key).
+# The Secret's layout as `mwctl enroll --profile router` / `mw-pki server`
+# writes it (zenohd-tls: ca, cert = the leaf alone, the CA being the root;
+# key).
 mkdir -p "$work/tls"
 cp "$c/zenoh-ca.crt" "$work/tls/ca"
 cp "$c/server.crt" "$work/tls/cert"
 cp "$c/server.key" "$work/tls/key"
 
-# ---- config: a temp copy on loopback, with the test CNs -----------------
-# The test CNs are added to each subject's list next to whatever is
-# enrolled, so this works on the live config at any time.
-TLS=17447 WS=18000
-for cn in kd240-t1 tool-t1 rogue-t1 observer-t1 other-t1; do
+# ---- config: a temp copy on loopback, with the test CN -----------------
+# Only tool-t1 needs an entry, added to the tool subject's list next to
+# whatever is enrolled, so this works on the live config at any time.
+# kd240-t1 and unlisted-t1 need none: the kd240 subject has no
+# cert_common_names, so every mesh-CA link matches it.
+# Loopback ports for the test router. Overridable: a host that already
+# runs a zenohd on 17447 would otherwise fail with "Address already in use".
+TLS=${CHECK_TLS_PORT:-17447} WS=${CHECK_WS_PORT:-18000}
+for cn in kd240-t1 tool-t1 unlisted-t1 observer-t1 other-t1; do
   ! grep -q "\"$cn\"" "$conf" || { echo "test CN $cn is in zenohd.json5" >&2; exit 2; }
 done
 sed -e "s#/etc/mesh/tls#$work/tls#g" \
-    -e "s#0.0.0.0:7447#127.0.0.1:$TLS#" \
+    -e "s#\"tls/0.0.0.0:7447\"#\"tls/127.0.0.1:$TLS\", \"tls/[::1]:$TLS\"#" \
     -e "s#0.0.0.0:8000#127.0.0.1:$WS#" \
-    -e 's#\(id: "kd240",.*cert_common_names: \[\)#\1 "kd240-t1",#' \
     -e 's#\(id: "tool",.*cert_common_names: \[\)#\1 "tool-t1",#' \
     "$conf" >"$work/mesh.json5"
-for cn in kd240-t1 tool-t1; do
-  [[ $(grep -c "\"$cn\"" "$work/mesh.json5") == 1 ]] \
-    || { echo "could not add $cn: zenohd.json5 needs 'id: \"<role>\", ... cert_common_names: [' on one line" >&2; exit 2; }
-done
+[[ $(grep -c '"tool-t1"' "$work/mesh.json5") == 1 ]] \
+  || { echo "could not add tool-t1: zenohd.json5 needs 'id: \"tool\", ... cert_common_names: [' on one line" >&2; exit 2; }
 if [[ -n $py ]]; then
   # Level 3's observer (acl_test.py): a test-only subject that may subscribe
   # to and receive app/** and nothing else, so that a put the ACL wrongly
-  # lets in is seen. It adds rights for observer-t1 alone.
+  # lets in is seen. observer-t1 matches the kd240 subject as well (it has
+  # no CN list), but kd240 grants no egress put, so what lets the observer
+  # witness a put is these two rules alone.
   sed -i \
     -e 's#^    rules: \[$#&\n      { id: "test-observe-sub", permission: "allow", flows: ["ingress"], messages: ["declare_subscriber"], key_exprs: ["app/**"] },\n      { id: "test-observe-recv", permission: "allow", flows: ["egress"], messages: ["put"], key_exprs: ["app/**"] },#' \
     -e 's#^    subjects: \[$#&\n      { id: "test-observer", link_protocols: ["tls"], cert_common_names: ["observer-t1"] },#' \
@@ -152,7 +163,7 @@ s_client() {
   [[ $1 != - ]] && args+=(-cert "$c/$1.crt" -key "$c/$1.key")
   sleep 1 | timeout 5 openssl s_client "${args[@]}" 2>&1 || true
 }
-for cn in kd240-t1 tool-t1 rogue-t1; do
+for cn in kd240-t1 tool-t1 unlisted-t1; do
   out=$(s_client $cn)
   if grep -q "Verify return code: 0" <<<"$out" && grep -q TLSv1.3 <<<"$out" \
      && ! grep -qi "alert" <<<"$out"; then
