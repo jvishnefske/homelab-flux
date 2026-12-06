@@ -36,6 +36,53 @@ the pod can start, two things must be in place:
 To move to another zenohd, run `check.sh --acl` with it first: the ACL's
 semantics are zenohd's.
 
+### When the Secret is missing, it looks like a TLS fault
+
+Item 1 is not hypothetical, and the way it presents is misleading enough
+to write down. With `zenohd-tls` absent the pod stays in
+`ContainerCreating` indefinitely —
+
+```
+Warning  FailedMount  3m50s (x3410 over 4d19h)  kubelet
+  MountVolume.SetUp failed for volume "tls" : secret "zenohd-tls" not found
+```
+
+— so `endpoints/mesh-zenohd` is empty. But k3s runs Traefik with
+`--providers.kubernetescrd.allowEmptyServices=true`, so the
+`IngressRouteTCP` is still published: the SNI is accepted, there is no
+backend to dial, and the connection closes right after the ClientHello.
+From outside that is indistinguishable from a certificate problem:
+
+```
+$ openssl s_client -connect mesh.updates.<SITE_HOST>:443 \
+    -servername mesh.updates.<SITE_HOST>
+...no peer certificate available...
+...unexpected eof while reading...
+```
+
+and `mwctl --zenoh tls/mesh.updates.<SITE_HOST>:443` just says "Unable to
+connect". Nothing in the mesh CA, the router cert, the ACL or the route is
+at fault, and there are no router logs to read because the process has
+never run.
+
+Flux is no help here: a Deployment that references a missing Secret
+*applies* cleanly, so the `apps` Kustomization reports
+`ReconciliationSucceeded` while the router is down. The failure is at
+kubelet mount time, which Flux never observes.
+
+So before suspecting the certificates, check in this order:
+
+```
+kubectl -n vishnefske get pods -l app=mesh-zenohd       # Running, 1/1?
+kubectl -n vishnefske get endpoints mesh-zenohd         # any address?
+kubectl -n vishnefske describe pod -l app=mesh-zenohd   # FailedMount?
+kubectl -n vishnefske logs deploy/mesh-zenohd           # a listening line?
+```
+
+An empty `endpoints` means the problem is below the router, not in its
+TLS. Create the Secret as [Certificates](#certificates) describes and roll
+the Deployment.
+
 ## Certificates
 
 The mesh CA is a **SoftHSM** token for now, made with middleware's

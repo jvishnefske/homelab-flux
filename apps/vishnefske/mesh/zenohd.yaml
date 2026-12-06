@@ -40,8 +40,17 @@ spec:
           ports:
             - { name: tls, containerPort: 7447 }
             - { name: ws, containerPort: 8000 }
-          readinessProbe: { tcpSocket: { port: ws }, periodSeconds: 10 }
-          livenessProbe: { tcpSocket: { port: ws }, periodSeconds: 20, failureThreshold: 6 }
+          # Probe `tls`, not `ws`: readiness is what puts this pod into the
+          # Service the IngressRouteTCP routes to, so it has to test the
+          # listener that serves the mesh. `ws` is the browser listener,
+          # which ws.yaml leaves disabled -- probing it would report the
+          # router healthy while 7447 was wedged, and send mesh traffic to
+          # a port that cannot answer. A tcpSocket probe only connects and
+          # closes: no handshake, no client certificate. At one connect per
+          # 10s against accept_pending 32 / accept_timeout 5s, the probes
+          # cannot crowd out real sessions.
+          readinessProbe: { tcpSocket: { port: tls }, periodSeconds: 10 }
+          livenessProbe: { tcpSocket: { port: tls }, periodSeconds: 20, failureThreshold: 6 }
           volumeMounts:
             - { name: config, mountPath: /etc/mesh/conf, readOnly: true }
             - { name: tls, mountPath: /etc/mesh/tls, readOnly: true }
