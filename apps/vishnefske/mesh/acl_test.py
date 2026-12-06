@@ -1,31 +1,37 @@
 """Level-3 ACL cases for zenohd.json5 (run by check.sh --acl).
 
-Sessions, each with its own cert: two devices (kd240-t1, node ids a1 and
-a2), a tool (tool-t1), an unlisted board (unlisted-t1: a mesh-CA cert
-whose CN is in no list) and a browser (ws, no cert), plus `observer-t1`:
-a subject check.sh adds for the test alone, which may subscribe to and
-receive app/** and nothing else. A put that the ACL wrongly lets in
-therefore reaches the observer; without it, a denied put would have
-nobody permitted to receive it, and the case could not fail. The devices
-are either clients of the mesh router (--devices client) or clients of a
-second zenohd that links to it router-to-router with kd240-t1's cert
+Every session reaches zenohd through the HAProxy front end, which is what
+decides the role: it verifies the client's chain against the mesh ROOT and
+then sends a `tool-` CN (on the operator allowlist) to zenohd's unix
+socket and a `kd240-` CN to its loopback tcp listener. zenohd's ACL reads
+only the link protocol, so the subject a session matches is the listener
+it arrived on.
+
+Sessions: two devices (kd240-t1, node ids a1 and a2), a tool (tool-t1), a
+browser (ws, no cert), and an observer (`kd240-observer`) that may subscribe
+to and receive app/** -- two rules check.sh adds to a copy of the ACL for
+the test alone. A put the ACL wrongly lets in therefore reaches the
+observer; without it, a denied put would have nobody permitted to receive
+it and the case could not fail. The observer's CN is board-shaped because
+the front end admits only kd240-* and allowlisted tool-* CNs, and it gets
+those two rules through the same `tcp` subject every board matches -- which
+costs the cases nothing, since a denied put is denied at *ingress* and so
+never enters the router for an egress rule to leak. The devices
+are either clients of the front end (--devices client) or clients of a
+second zenohd that links to it router-to-router with kd240-t1's chain
 (--devices router, the KD240's way).
 
-Identity model: the `kd240` subject carries no cert_common_names, so that
-property is a wildcard and the subject matches every mTLS link whatever
-its CN. Admission is trust in the mesh CA; enrolment is the gate.
-unlisted-t1 is therefore an ordinary board, not a rogue, and that is what
-the "7 unlisted" cases now prove. Two knock-ons the cases encode, both
-from zenoh 1.10.1's rule that a deny wins inside a subject while any
-allow wins across subjects:
+Identity model: there are no certificates here at all. A board is any
+session on the tcp listener and an operator any session on the unix
+socket, so the two roles no longer overlap -- a `tool-` certificate used
+to match the CN-less `kd240` subject as well and silently inherit the
+board rules, including a put on app/proc/*/state. It does not any more,
+and the `4 tool put app/proc/x/state stopped` case is where that shows.
 
-- tool-t1 matches `kd240` as well as `tool`, so it gains the board rules.
-  Its put on app/proc/*/state is now let in (kd-publish); its puts on
-  cmd, program and app/unit stay out, the last by deny-unit-writes in
-  both policies.
-- observer-t1 matches `kd240` too, but `kd240` grants no egress put, so
-  the observer's witness role is unchanged: what lets it receive a put is
-  still test-observe-recv, which check.sh adds for the test alone.
+What used to be the "unlisted" cases -- a certificate from the right CA
+whose CN is in no list -- is not an ACL question any more: the front end
+refuses it outright rather than demoting it to a board. check.sh's level 2
+covers that, along with the other four refusals.
 
 Each device declares, like middleware's responder, both the bare key and
 the per-node key `@mw/node/<id>/<key>`. A query's outcome is the set of
@@ -45,7 +51,10 @@ A2 = "00000000000000a2"
 TIMEOUT = 2.0
 
 
-def session(endpoint, certs=None, cn=None, ca=None):
+def session(endpoint, certs=None, cn=None, root=None):
+    """A client session. With a CN it presents that holder's chain (its own
+    certificate then the issuing CA) and trusts `root` alone, which is what
+    an enrolled board or tool is given."""
     conf = {
         "mode": "client",
         "connect": {"endpoints": [endpoint]},
@@ -53,8 +62,8 @@ def session(endpoint, certs=None, cn=None, ca=None):
     }
     if cn:
         conf["transport"] = {"link": {"tls": {
-            "root_ca_certificate": f"{certs}/{ca or 'zenoh-ca'}.crt",
-            "connect_certificate": f"{certs}/{cn}.crt",
+            "root_ca_certificate": root,
+            "connect_certificate": f"{certs}/{cn}.chain",
             "connect_private_key": f"{certs}/{cn}.key",
             "enable_mtls": True,
         }}}
@@ -113,6 +122,7 @@ class Sink:
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--certs", required=True)
+    p.add_argument("--root", required=True, help="the mesh root certificate")
     p.add_argument("--tls", required=True)
     p.add_argument("--ws", required=True)
     p.add_argument("--edge", required=True)
@@ -120,19 +130,17 @@ def main():
     a = p.parse_args()
 
     if a.devices == "client":
-        d1 = session(a.tls, a.certs, "kd240-t1")
-        d2 = session(a.tls, a.certs, "kd240-t1")
+        d1 = session(a.tls, a.certs, "kd240-t1", a.root)
+        d2 = session(a.tls, a.certs, "kd240-t1", a.root)
     else:
         d1 = session(a.edge)
         d2 = session(a.edge)
-    tool = session(a.tls, a.certs, "tool-t1")
-    unlisted = session(a.tls, a.certs, "unlisted-t1")
+    tool = session(a.tls, a.certs, "tool-t1", a.root)
     ws = session(a.ws)
-    obs = session(a.tls, a.certs, "observer-t1")
+    obs = session(a.tls, a.certs, "kd240-observer", a.root)
     keep = device(d1, A1) + device(d2, A2)
 
     tool_state = Sink(tool, "app/proc/x/state")
-    unlisted_state = Sink(unlisted, "app/proc/x/state")
     ws_state = Sink(ws, "app/proc/x/state")
     # Exact keys, not app/**: behind a router, only subscriptions the ACL
     # lets out to the KD240 (kd-subscribers) make it forward puts at all.
@@ -171,17 +179,17 @@ def main():
           ([], [f"{A1}:Denied", f"{A2}:Denied"]))
     if a.devices == "client":  # behind a router, the edge answers locally
         check("  device a1 queries device a2", ask(d1, f"@mw/node/{A2}/sys/info"), none)
-    # 7. unlisted: a mesh-CA cert whose CN is in no list is admitted as a
-    # board (the kd240 subject has no cert_common_names). It still may not
-    # query: p-kd240 has no ingress query rule, kd-queries-in is egress.
-    check("7 unlisted sys/info", ask(unlisted, f"@mw/node/{A1}/sys/info"), none)
-    # It may declare a queryable under @mw/node/*/sys/** (kd-announce) and
-    # reply there (kd-replies), so a tool asking the wildcard sees it.
-    unlisted_q = unlisted.declare_queryable(f"@mw/node/{'f' * 16}/sys/info",
-                                            lambda q: q.reply(q.key_expr, "unlisted"))
+    # 7. A board may declare a queryable under @mw/node/*/sys/** (kd-announce)
+    # and reply there (kd-replies), so a tool asking the wildcard sees a node
+    # it has never heard of. That is the CA-trust admission the boards keep:
+    # a kd240- chain to the root needs no entry anywhere in this repo.
+    extra = d1.declare_queryable(f"@mw/node/{'f' * 16}/sys/info",
+                                 lambda q: q.reply(q.key_expr, "extra-board"))
     time.sleep(0.5)
-    check("7 unlisted queryable visible to tool", ask(tool, "@mw/node/*/sys/info"),
-          (sorted([f"{A1}:sys/info", f"{A2}:sys/info", "unlisted"]), []))
+    check("7 a board's queryable is visible to a tool", ask(tool, "@mw/node/*/sys/info"),
+          (sorted([f"{A1}:sys/info", f"{A2}:sys/info", "extra-board"]), []))
+    del extra
+    time.sleep(0.5)
     # 6. browser
     check("6 ws sys/info", ask(ws, f"@mw/node/{A1}/sys/info"), one_ok("sys/info"))
     for k in WS_KEYS:
@@ -207,22 +215,21 @@ def main():
     del pre
 
     # 4/5. publications: (session, key, payload, allowed in?). Each denied
-    # put would reach the observer if the ACL let it in. The tool's and the
-    # unlisted board's puts on app/proc/*/state are allowed by kd-publish,
-    # which they get through the kd240 subject; cmd and program are in no
+    # put would reach the observer if the ACL let it in. A board's put on
+    # app/proc/*/state is allowed by kd-publish; cmd and program are in no
     # allow rule, and app/unit is denied by deny-unit-writes in every
-    # policy.
+    # policy. A tool now has NO ingress put rule at all -- p-tool never had
+    # one, and the kd240 subject it used to match by accident is a different
+    # listener now -- so every one of its puts is stopped.
     puts = [
         (d1, "app/proc/x/state", "d-state", True),
         (d1, "app/proc/x/cmd", "d-cmd", False),
         (d1, "app/proc/x/program", "d-program", False),
         (d1, "app/unit/x", "d-unit", False),
-        (tool, "app/proc/x/state", "t-state", True),
+        (tool, "app/proc/x/state", "t-state", False),
         (tool, "app/proc/x/cmd", "t-cmd", False),
         (tool, "app/proc/x/program", "t-program", False),
         (tool, "app/unit/x", "t-unit", False),
-        (unlisted, "app/proc/x/cmd", "u-cmd", False),
-        (unlisted, "app/proc/x/state", "u-state", True),
         (ws, "app/proc/x/cmd", "w-cmd", False),
         (ws, "app/proc/x/state", "w-state", False),
         (ws, "app/unit/x", "w-unit", False),
@@ -231,25 +238,20 @@ def main():
         sess.put(key, payload)
     time.sleep(1.0)
     seen = {g for sink in obs_sinks for g in sink.got}
-    who = {id(d1): "device", id(tool): "tool", id(unlisted): "unlisted", id(ws): "ws"}
+    who = {id(d1): "device", id(tool): "tool", id(ws): "ws"}
     for sess, key, payload, allowed in puts:
         check(f"{'5' if allowed else '4'} {who[id(sess)]} put {key} {'reaches' if allowed else 'stopped'}",
               (key, payload) in seen, allowed)
     # A session's own puts reach its own subscribers inside the session, so
     # only the other sessions' payloads count.
     foreign = lambda sink, own: [g for g in sink.got if g[1] not in own]
-    # tool-receive carries every state put the router admits to the tool,
-    # the unlisted board's included.
-    check("5 tool receives device and unlisted state", sorted(foreign(tool_state, {"t-state"})),
-          sorted([("app/proc/x/state", "d-state"), ("app/proc/x/state", "u-state")]))
-    # A board may publish state but not subscribe: p-kd240 has no ingress
-    # declare_subscriber rule (kd-subscribers is egress), so the router
-    # never registers the sink and nothing foreign arrives.
-    check("7 unlisted does not receive state", foreign(unlisted_state, {"u-state"}), [])
+    # tool-receive carries the state puts the router admits to the tool.
+    check("5 tool receives device state", sorted(foreign(tool_state, {"t-state"})),
+          [("app/proc/x/state", "d-state")])
     check("6 ws does not receive state", foreign(ws_state, {"w-state"}), [])
 
-    del keep, unlisted_q
-    for s in (d1, d2, tool, unlisted, ws, obs):
+    del keep
+    for s in (d1, d2, tool, ws, obs):
         s.close()
     print(f"{results.count(True)}/{len(results)} cases as expected")
     return 0 if all(results) else 1

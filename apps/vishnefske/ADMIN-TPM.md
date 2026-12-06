@@ -9,7 +9,7 @@ which runs `edge-ca` as root on the host. They don't need this.)
 | File | What it adds |
 |---|---|
 | `admin-tpm/kustomization.yaml` | a kustomize `Component` (resources and patches below) |
-| `admin-tpm/device-plugin.yaml` | DaemonSet `tpm-device-plugin` ([squat/generic-device-plugin](https://github.com/squat/generic-device-plugin), pinned by digest) on the Wyse: advertises `/dev/tpmrm0` as the resource `squat.ai/tpmrm` |
+| `admin-tpm/device-plugin.yaml` | DaemonSet `tpm-device-plugin` ([squat/generic-device-plugin](https://github.com/squat/generic-device-plugin), pinned by digest) on the Wyse: advertises `/dev/tpmrm0` as the resource `squat.ai/tpmrm`, **four times over** (see [Sharing the resource manager](#sharing-the-resource-manager)) |
 | `admin-tpm/admin-patch.yaml` | patches Deployment `admin`: pinned to the Wyse, requests one `squat.ai/tpmrm`, mounts the tpm2-pkcs11 store (read-only) and the Zenoh CA certificate from the host, sets the `mw-pki` environment and `ROUTER_NAMES`, and takes `MW_PKI_PIN` from Secret `admin` |
 
 The admin container stays unprivileged: same uid 1000, no capabilities,
@@ -27,6 +27,18 @@ done for it:
   `edge-ca` token, and wrote `/persist/edge-ca/zenoh/ca.crt` (valid to 2036).
   It ran from the nixos repo's `edge-ca-zenoh` branch, which isn't merged.
   A backup from before is in `/persist/edge-ca-backup-20261129.tar`.
+
+  That `ca.crt` is still the **self-signed** CA, and the mesh has moved on:
+  `zenoh-ca` is now the middle layer of a three-layer hierarchy, certified by
+  an offline root on `equus` (middleware `docs/pki-three-layer.md`). The key
+  in the TPM does not change — only its certificate does, and only once the
+  ceremony has run. After it, `ca.crt` becomes the chain (issuing CA then
+  root) and `root.crt` appears beside it; `MW_PKI_CA` keeps pointing at
+  `ca.crt`, whose **first** PEM block is what `mw-pki` reads. Until then the
+  mesh's provisioning Job logs "waiting for the root ceremony" and issues
+  nothing. Confirmed read-only on the Wyse, 2026-12-05: `mwctl key pub
+  --pkcs11 zenoh-ca` finds the key, so the ceremony's `mw-pki csr` step will
+  work.
 - **Store:** `/persist/edge-ca/tpm2-pkcs11` is `0750 root:2110` and its DB is
   `0640 root:2110`, set by hand on `/persist`. The tmpfiles rules below
   aren't in NixOS yet.
@@ -85,6 +97,39 @@ nixpkgs is the `nixpkgs` input of nixos-x86-squashfs (nixos-26.05), and the
 image's is the `nixpkgs` input of vishnefske.com. The two pins move
 independently, so check them before enabling and after either flake update
 (step 2 of [Enable](#enable)).
+
+## Sharing the resource manager
+
+The device plugin advertises `squat.ai/tpmrm` with `count: 4`. It used to be
+`count: 1`, with the comment "one pod (the admin) holds the device at a time"
+— which was a misreading of what the device is.
+
+`/dev/tpmrm0` is the kernel's TPM **resource manager**, not the raw
+`/dev/tpm0`. Every opener gets its own virtual context, and the kernel
+serialises commands and swaps objects in and out of the TPM's small internal
+memory on their behalf. Sharing it between processes — and so between pods —
+is precisely what it exists for; `/dev/tpm0` is the one that may only have a
+single user. So `count: 1` was never a hardware limit. It just meant that
+whichever pod was scheduled first kept the only unit and every later pod
+stayed `Pending` with `Insufficient squat.ai/tpmrm`.
+
+Four pods want it now:
+
+| Holder | What it does with the TPM |
+|---|---|
+| Deployment `admin` | signs board enrolment CSRs with `zenoh-ca` (this file) |
+| Deployment `mesh-zenohd`, container `haproxy` | holds the **router's** key, in its own token `mesh-router`, for every full TLS handshake (MESH.md) |
+| Job `mesh-pki` | makes the router key's CSR and has `mw-pki` sign it |
+| CronJob `mesh-pki-renew` | renews that certificate, and can overlap a lingering Job pod |
+
+What is genuinely scarce is the TPM's **throughput**, which no count here
+changes: this Nuvoton signs on the order of 10–50 times a second. That is why
+the mesh front end keeps TLS sessions resumable for a day — a resumed TLS 1.3
+handshake needs no signature at all — and why the readiness probes are plain
+`tcpSocket` connects that never reach the key.
+
+A second consequence of `/dev/tpmrm0` being the whole TPM is unchanged and is
+still the main risk: see [Security trade-off](#security-trade-off).
 
 ## Security trade-off
 
@@ -190,6 +235,13 @@ Nothing in this repo can change the Wyse. These go in `modules/edge-ca.nix`.
    this layout is not safe to enable. Afterwards `edge-ca init` on a new
    store (`tpm2_ptool init`) needs `--hierarchy-auth` with the owner value,
    and a lockout needs the lockout value (`tpm2_dictionarylockout -c -p ...`).
+
+**The mesh router already has its own token**, and it is the worked example
+of the paragraph below: `/persist/mesh-router/tpm2-pkcs11`, token
+`mesh-router`, one RSA key `router`, and a PIN (Secret `mesh-router-pin`)
+that unlocks nothing else. The HAProxy sidecar's mount and PIN therefore
+reach exactly one key. That was cheap to do because the router's key is new;
+moving `zenoh-ca` the same way is not, for the reason below.
 
 **Recommended: a token for the admin alone.** Give the Zenoh CA its own
 tpm2-pkcs11 store and token, so the pod's mount and PIN hold only the key it

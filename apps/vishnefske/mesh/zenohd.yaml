@@ -1,19 +1,30 @@
 # The mesh router (MESH.md): zenohd for the lathes' KD240s, operator tools
 # and (ws.yaml, later) the browser. Reachable from the internet at
-# tls/mesh.updates.${SITE_HOST}:443, mutual TLS only: Traefik passes the
-# TLS stream through by SNI and zenohd verifies the client cert against the
-# Zenoh CA (`edge-ca init-zenoh` on the Wyse; not the NATS CA). Its ACL
-# (zenohd.json5) gives any cert from that CA the board role, and the listed
-# CNs the tool role on top.
+# tls/mesh.updates.${SITE_HOST}:443, mutual TLS only: Traefik passes the TLS
+# stream through by SNI and the pod's HAProxy sidecar terminates it.
 #
-# Secret (not managed by Flux): zenohd-tls, with ca (the Zenoh CA), cert
-# (the router's certificate and the CA, the chain it presents) and key. It is
-# made from one enrolment on an operator's machine --
-# `mwctl key new --p256 <dir>/router.key` then `mwctl enroll --profile router
-# --cn mesh.updates.${SITE_HOST} --dns mesh.updates.${SITE_HOST}` -- whose
-# files are piped into `kubectl create secret generic zenohd-tls`. The key is
-# made where it is used and the CA never sees it; the admin server signs only
-# the names in its own ROUTER_NAMES (admin-tpm/admin-patch.yaml).
+# Two containers:
+#
+#   haproxy   owns :7447. Terminates the mesh's mutual TLS with the router's
+#             RSA key *inside the Wyse's TPM* (token mesh-router, key router,
+#             via OpenSSL 3's pkcs11-provider), requires a client certificate
+#             that chains to the mesh ROOT through the issuing CA, and routes
+#             by the certificate's CN: tool-* (and on the operator allowlist)
+#             to zenohd's unix socket, kd240-* to zenohd's loopback tcp.
+#             Everything else is dropped here.
+#   zenohd    no TLS of its own. Listens on loopback tcp, the shared unix
+#             socket, and plain ws. Its ACL reads the *link protocol*, so the
+#             listener a session arrived on is its role (zenohd.json5).
+#
+# Both run as uid 65532 so that zenohd's unix socket, in the shared
+# emptyDir, is connectable by haproxy: connect(2) on a unix socket needs
+# write permission, and zenohd creates it 0755.
+#
+# ConfigMap zenohd-tls (not managed by Flux -- the mesh-pki Job writes it;
+# provision.yaml) carries `ca` = the mesh root certificate, `chain` = the
+# router's certificate followed by the issuing CA, and `key` = the PKCS#11
+# provider URI naming the TPM key. It holds no private key at all: there is
+# nothing to leak, which is why it is a ConfigMap and not a Secret.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -26,6 +37,7 @@ spec:
     metadata:
       labels: { app: mesh-zenohd }
     spec:
+      # The TPM, the router's token store and the CA certificates are on the Wyse.
       nodeSelector: { kubernetes.io/hostname: wyse }
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 10
@@ -34,8 +46,51 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         fsGroup: 65532
+        # Wyse gids (ADMIN-TPM.md, "Host side"):
+        #   987   tss            owns /dev/tpmrm0 (0660)
+        #   2110  edge-ca-admin  owns the tpm2-pkcs11 stores
+        # Numeric only: the gids are the Wyse's, pinned in NixOS.
+        supplementalGroups: [987, 2110]
         seccompProfile: { type: RuntimeDefault }
       containers:
+        - name: haproxy
+          # Nix-built in the vishnefske.com repo (nix/images.nix), preloaded
+          # on the Wyse by its NixOS config and pinned by tag here. It has to
+          # be built rather than pulled: no upstream haproxy image ships
+          # OpenSSL 3's pkcs11-provider and tpm2-pkcs11, and without both the
+          # router's key could not stay in the TPM.
+          image: vishnefske/mesh-haproxy:set-in-kustomization
+          imagePullPolicy: Never
+          args: ["-f", "/etc/mesh/haproxy/haproxy.cfg", "-db"]
+          ports:
+            - { name: tls, containerPort: 7447 }
+          # Readiness is what puts this pod into the Service the
+          # IngressRouteTCP routes to, so it tests the listener that serves
+          # the mesh. A tcpSocket probe only connects and closes: no
+          # handshake, no client certificate, and so no TPM signature -- at
+          # one connect per 10s it cannot crowd out real sessions on a TPM
+          # that signs 10-50 times a second.
+          readinessProbe: { tcpSocket: { port: tls }, periodSeconds: 10 }
+          livenessProbe: { tcpSocket: { port: tls }, periodSeconds: 20, failureThreshold: 6 }
+          volumeMounts:
+            - { name: haproxy-conf, mountPath: /etc/mesh/haproxy, readOnly: true }
+            - { name: operators, mountPath: /etc/mesh/operators, readOnly: true }
+            - { name: tls, mountPath: /etc/mesh/tls, readOnly: true }
+            - { name: router-pin, mountPath: /etc/mesh/router-pin, readOnly: true }
+            - { name: router-token, mountPath: /var/lib/mesh-router/tpm2-pkcs11, readOnly: true }
+            - { name: run, mountPath: /run/mesh }
+          env:
+            - { name: TPM2_PKCS11_STORE, value: /var/lib/mesh-router/tpm2-pkcs11 }
+            - { name: TPM2_PKCS11_TCTI, value: "device:/dev/tpmrm0" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 20m, memory: 48Mi }
+            limits:
+              memory: 192Mi
+              squat.ai/tpmrm: "1" # /dev/tpmrm0, from tpm-device-plugin
         - name: zenohd
           # The public zenohd 1.10.1 (the version check.sh passed), pinned by
           # digest; run directly, not through the image's entrypoint script.
@@ -45,22 +100,19 @@ spec:
           args: ["-c", "/etc/mesh/conf/zenohd.json5"]
           env: [{ name: RUST_LOG, value: info }]
           ports:
-            - { name: tls, containerPort: 7447 }
             - { name: ws, containerPort: 8000 }
-          # Probe `tls`, not `ws`: readiness is what puts this pod into the
-          # Service the IngressRouteTCP routes to, so it has to test the
-          # listener that serves the mesh. `ws` is the browser listener,
-          # which ws.yaml leaves disabled -- probing it would report the
-          # router healthy while 7447 was wedged, and send mesh traffic to
-          # a port that cannot answer. A tcpSocket probe only connects and
-          # closes: no handshake, no client certificate. At one connect per
-          # 10s against accept_pending 32 / accept_timeout 5s, the probes
-          # cannot crowd out real sessions.
-          readinessProbe: { tcpSocket: { port: tls }, periodSeconds: 10 }
-          livenessProbe: { tcpSocket: { port: tls }, periodSeconds: 20, failureThreshold: 6 }
+          # The board listener, on loopback: a probe of the socket haproxy
+          # dials, which is the one that has to be up for the mesh to work.
+          readinessProbe:
+            tcpSocket: { port: 7448, host: 127.0.0.1 }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: 7448, host: 127.0.0.1 }
+            periodSeconds: 20
+            failureThreshold: 6
           volumeMounts:
             - { name: config, mountPath: /etc/mesh/conf, readOnly: true }
-            - { name: tls, mountPath: /etc/mesh/tls, readOnly: true }
+            - { name: run, mountPath: /run/mesh }
             - { name: tmp, mountPath: /tmp }
           securityContext:
             allowPrivilegeEscalation: false
@@ -72,8 +124,36 @@ spec:
       volumes:
         - name: config
           configMap: { name: mesh-zenohd }      # hashed by the generator
+        - name: haproxy-conf
+          configMap: { name: mesh-haproxy }     # hashed by the generator
+        - name: operators
+          configMap: { name: mesh-operators }   # hashed by the generator
+        # Written by the mesh-pki Job, not by Flux: ca (the mesh root),
+        # chain (router cert + issuing CA) and key (a PKCS#11 URI, not a
+        # key). Named so that haproxy finds chain.pem.key beside chain.pem.
         - name: tls
-          secret: { secretName: zenohd-tls, defaultMode: 0440 }   # ca, cert, key (the SoftHSM mesh CA, MESH.md)
+          configMap:
+            name: zenohd-tls
+            items:
+              - { key: ca, path: ca }
+              - { key: chain, path: chain.pem }
+              - { key: key, path: chain.pem.key }
+        # The router token's user PIN, which the mesh-pki Job generates and
+        # owns. The PKCS#11 URI in chain.pem.key names this file as its
+        # pin-source, so haproxy never has the PIN on a command line.
+        - name: router-pin
+          secret: { secretName: mesh-router-pin, defaultMode: 0440 }
+        # The router's own tpm2-pkcs11 store: key blobs wrapped by this TPM,
+        # useless anywhere else. Separate from edge-ca's store, so the PIN
+        # mounted here unlocks only the router key -- not the issuing CA and
+        # not the NATS CA (ADMIN-TPM.md, "Security trade-off"). Read-only:
+        # signing writes nothing.
+        - name: router-token
+          hostPath: { path: /persist/mesh-router/tpm2-pkcs11, type: Directory }
+        # zenohd's unix socket, shared with haproxy. fsGroup makes it
+        # group-writable by 65532, which both containers run as.
+        - name: run
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
         - name: tmp
           emptyDir: { sizeLimit: 16Mi }
 ---
@@ -84,10 +164,11 @@ metadata:
 spec:
   selector: { app: mesh-zenohd }
   ports:
-    - { name: tls, port: 7447, targetPort: tls }
-    - { name: ws, port: 8000, targetPort: ws }
+    - { name: tls, port: 7447, targetPort: tls }   # haproxy
+    - { name: ws, port: 8000, targetPort: ws }     # zenohd, plain ws
 ---
-# Router stays inert until DNS exists; SNI passthrough, zenohd verifies client certs.
+# SNI passthrough: Traefik never terminates, haproxy does and checks the
+# client certificate.
 apiVersion: traefik.io/v1alpha1
 kind: IngressRouteTCP
 metadata:
@@ -114,4 +195,7 @@ spec:
             matchLabels: { kubernetes.io/metadata.name: kube-system }
           podSelector:
             matchLabels: { app.kubernetes.io/name: traefik }
+      # 7447 is haproxy (mutual TLS), 8000 is zenohd's plain ws. zenohd's
+      # board listener is on loopback and so is not reachable from the pod
+      # network at all.
       ports: [{ port: 7447, protocol: TCP }, { port: 8000, protocol: TCP }]

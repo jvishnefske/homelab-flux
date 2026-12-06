@@ -2,8 +2,9 @@
 # What the `validate` check runs: build every path a Flux Kustomization in
 # clusters/homelab applies, substitute placeholder cluster-vars the way Flux
 # does, and check the objects against the Kubernetes and CRD schemas. Then
-# shellcheck on every shell script carried in a ConfigMap, and a syntax check
-# of the Ansible playbook. Needs kustomize, kubeconform, shellcheck, python3
+# Then lint every shell script -- the ones carried in a ConfigMap and the
+# repository's own -- and syntax-check the Ansible playbook. Needs
+# kustomize, kubeconform, shellcheck, python3
 # with PyYAML and ansible-playbook (with ansible/requirements.yml) on PATH.
 #
 #   scripts/validate.sh            # from anywhere in the checkout
@@ -77,6 +78,19 @@ if [[ ${#scripts[@]} -eq 0 ]]; then
   echo "   no ConfigMap shell scripts found, which means this check stopped working"; status=1
 else
   shellcheck --shell=bash --external-sources --source-path=/dev/null "${scripts[@]}" || status=1
+fi
+
+# The repository's own shell scripts. They are not carried in a ConfigMap,
+# but they are the other part of this repo that executes -- the mesh checks
+# and this script's siblings -- and nothing else looks at them either.
+echo "== shellcheck: the repository's shell scripts"
+shopt -s nullglob globstar
+own=("$repo"/scripts/*.sh "$repo"/apps/**/*.sh "$repo"/infrastructure/**/*.sh)
+if [[ ${#own[@]} -eq 0 ]]; then
+  echo "   no shell scripts found, which means this check stopped working"; status=1
+else
+  printf '   %s\n' "${own[@]#"$repo"/}"
+  shellcheck --shell=bash --external-sources --source-path=/dev/null "${own[@]}" || status=1
 fi
 
 echo "== ansible/cluster.yml"

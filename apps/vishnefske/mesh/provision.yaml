@@ -1,0 +1,439 @@
+# The mesh router's certificate, provisioned and renewed in the cluster.
+#
+# The router's private key is an RSA key generated inside the Wyse's TPM, in
+# its own tpm2-pkcs11 token `mesh-router`, and never leaves it. This Job
+# makes the key's certification request, has `mw-pki` sign it with the
+# issuing CA (`zenoh-ca`, also in the TPM, in the separate `edge-ca` token),
+# and publishes the result as ConfigMap `zenohd-tls` -- which holds no
+# private key at all, only the mesh root, the router's chain, and a PKCS#11
+# URI naming the key. The CronJob reruns the same script daily and reissues
+# once two thirds of the certificate's life is gone.
+#
+# **It never issues under the old root.** If the issuing CA installed on the
+# Wyse (/persist/edge-ca/zenoh/ca.crt) is still the self-signed `zenoh-ca`,
+# or is not signed by /persist/edge-ca/zenoh/root.crt, the script logs
+# "waiting for the root ceremony (docs/pki-three-layer.md)" and exits 0. That
+# is the expected state until John runs the ceremony: nothing is enrolled, so
+# switching trust anchors is a clean cut rather than a migration.
+#
+# Least privilege: the ServiceAccount may write exactly ConfigMap
+# `zenohd-tls` and Secret `mesh-router-pin`, and roll Deployment
+# `mesh-zenohd`. It cannot read any other Secret. The issuing CA's PIN
+# arrives as env from Secret `admin` (the same value the admin pod uses) and
+# the router token's PIN is generated here, stored in `mesh-router-pin`, and
+# never printed.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mesh-pki
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mesh-pki
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [zenohd-tls]
+    verbs: [get, update, patch]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [mesh-router-pin]
+    verbs: [get]
+  # create cannot be limited by name; the script only ever creates the two
+  # objects named above.
+  - apiGroups: [""]
+    resources: [configmaps, secrets]
+    verbs: [create]
+  # zenohd never reloads certificates, and haproxy reads crt files once at
+  # start, so a new chain needs the pod rolled.
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [mesh-zenohd]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mesh-pki
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: mesh-pki }
+subjects: [{ kind: ServiceAccount, name: mesh-pki }]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mesh-pki
+  annotations:
+    # Shell variables below, not Flux ${VARS} (SITE_HOST comes in as env).
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+data:
+  mesh-pki.sh: |
+    # Provision or renew the mesh router's certificate. Idempotent: a run
+    # that finds a current certificate changes nothing and exits 0.
+    #
+    # Offline-testable: mesh/provision-test.sh runs this very script against
+    # SoftHSM2 with a stub mw-pki and kubectl (MESH_PKI_BACKEND=softhsm).
+    set -euo pipefail
+
+    ns=${NAMESPACE:?NAMESPACE is unset}
+    site=${SITE_HOST:?SITE_HOST is unset}
+    org=${MESH_ORG:-vishnefske-edge}
+    router_cn=mesh.updates.$site
+    chain_in=${MESH_CA_CHAIN:-/etc/mesh/ca/ca.crt}
+    root_in=${MESH_CA_ROOT:-/etc/mesh/ca/root.crt}
+    edge_store=${EDGE_CA_STORE:-/var/lib/tpm2-pkcs11}
+    edge_token=${EDGE_CA_TOKEN:-edge-ca}
+    edge_key=${EDGE_CA_KEY:-zenoh-ca}
+    router_store=${ROUTER_STORE:-/var/lib/mesh-router/tpm2-pkcs11}
+    token=${ROUTER_TOKEN:-mesh-router}
+    label=${ROUTER_KEY_LABEL:-router}
+    # The PIN path haproxy will see, which is the mount of Secret
+    # mesh-router-pin in the router pod -- not this pod's copy.
+    runtime_pin=${ROUTER_PIN_PATH:-/etc/mesh/router-pin/pin}
+    # The Wyse's TPM is a Nuvoton: TPM2_TestParms says rsa2048 yes,
+    # rsa3072 and rsa4096 no. An RSA key it is, because OpenSSL 3's
+    # pkcs11-provider cannot sign with a token *EC* key at all -- it fails
+    # in EVP_DigestSignUpdate and then segfaults, because CKM_ECDSA has no
+    # multi-part form (middleware docs/pki-three-layer.md). Override on a
+    # box with a better TPM.
+    bits=${ROUTER_KEY_BITS:-2048}
+    backend=${MESH_PKI_BACKEND:-tpm2}
+    days=${CERT_DAYS:-90}
+    # Reissue once two thirds of the life is gone, i.e. with less than a
+    # third of it left.
+    renew_secs=$(( days * 86400 / 3 ))
+
+    w=$(mktemp -d)
+    trap 'rm -rf "$w"' EXIT
+    chmod 700 "$w"
+
+    say()     { echo "mesh-pki: $*"; }
+    waiting() { say "waiting for the root ceremony (docs/pki-three-layer.md): $*"; exit 0; }
+    die()     { say "$*" >&2; exit 1; }
+
+    # The first PEM certificate in a file (the issuing CA, in ca.crt).
+    first_cert() {
+      awk '/-----BEGIN CERTIFICATE-----/{n++} n==1{print} /-----END CERTIFICATE-----/{if(n==1) exit}' "$1"
+    }
+    dn()      { openssl x509 -in "$1" -noout -"$2" -nameopt RFC2253 | sed "s/^$2=//"; }
+    selfsigned() { [ "$(dn "$1" subject)" = "$(dn "$1" issuer)" ]; }
+
+    # ---- 1. has the ceremony happened? ------------------------------------
+    # Never issue under the old root: until the issuing CA on the Wyse is a
+    # root-signed certificate of the TPM key, this exits 0 and does nothing.
+    [ -s "$chain_in" ] || waiting "no $chain_in yet"
+    first_cert "$chain_in" > "$w/issuing.pem"
+    [ -s "$w/issuing.pem" ] || waiting "$chain_in holds no certificate"
+    ! selfsigned "$w/issuing.pem" || waiting "the issuing CA in $chain_in is still self-signed"
+    [ -s "$root_in" ] || waiting "no $root_in yet"
+    selfsigned "$root_in" || die "$root_in is not self-signed; that is not a root"
+    openssl verify -CAfile "$root_in" "$w/issuing.pem" >/dev/null 2>&1 \
+      || waiting "the issuing CA in $chain_in is not signed by $root_in"
+    say "issuing CA '$(dn "$w/issuing.pem" subject)' verifies under the root"
+
+    # ---- 2. is the published chain already current? -----------------------
+    need=1
+    if kubectl get configmap zenohd-tls -o jsonpath='{.data.chain}' > "$w/have" 2>/dev/null \
+       && [ -s "$w/have" ]; then
+      first_cert "$w/have" > "$w/have-leaf.pem"
+      if openssl verify -x509_strict -purpose sslserver -CAfile "$root_in" \
+           -untrusted "$w/issuing.pem" "$w/have-leaf.pem" >/dev/null 2>&1 \
+         && openssl x509 -in "$w/have-leaf.pem" -noout -checkend "$renew_secs" >/dev/null 2>&1 \
+         && openssl x509 -in "$w/have-leaf.pem" -noout -ext subjectAltName \
+              | grep -q "DNS:$router_cn\$\|DNS:$router_cn,"; then
+        need=0
+        say "zenohd-tls is current: $router_cn until $(openssl x509 -in "$w/have-leaf.pem" -noout -enddate | cut -d= -f2)"
+      else
+        say "the published chain is stale, under another root, or missing $router_cn: reissuing"
+      fi
+    else
+      say "no ConfigMap zenohd-tls yet: issuing"
+    fi
+    [ "$need" = 1 ] || exit 0
+
+    # ---- 3. the router token's PIN, which this Job owns -------------------
+    # Generated here, kept only in Secret mesh-router-pin, never printed. If
+    # the Secret is lost the token's key is unusable: make a new key and
+    # reissue, which costs one pod roll and no re-enrolment (only the router
+    # changes, and clients trust the root, not this key).
+    if ! kubectl get secret mesh-router-pin >/dev/null 2>&1; then
+      ( umask 077; openssl rand -hex 16 > "$w/pin"; openssl rand -hex 16 > "$w/sopin" )
+      kubectl create secret generic mesh-router-pin \
+        --from-file=pin="$w/pin" --from-file=sopin="$w/sopin" >/dev/null
+      say "created Secret mesh-router-pin"
+    else
+      ( umask 077
+        kubectl get secret mesh-router-pin -o jsonpath='{.data.pin}' | base64 -d > "$w/pin"
+        kubectl get secret mesh-router-pin -o jsonpath='{.data.sopin}' | base64 -d > "$w/sopin" )
+    fi
+    [ -s "$w/pin" ] || die "Secret mesh-router-pin has no pin"
+
+    # ---- 4. the router's token and key, inside the TPM --------------------
+    export TPM2_PKCS11_STORE=$router_store
+    export TPM2_PKCS11_TCTI=${TPM2_PKCS11_TCTI:-device:/dev/tpmrm0}
+    export TPM2TOOLS_TCTI=$TPM2_PKCS11_TCTI
+    export TPM2_PKCS11_BACKEND=esysdb TPM2_PKCS11_LOG_LEVEL=0
+
+    # Existence is asked of the module, so both backends answer the same way.
+    token_exists() {
+      pkcs11-tool --module "$PKCS11_MODULE" --list-token-slots 2>/dev/null \
+        | grep -qE "token label[[:space:]]*:[[:space:]]*$token\$"
+    }
+    key_exists() {
+      pkcs11-tool --module "$PKCS11_MODULE" --token-label "$token" \
+        --list-objects --type pubkey 2>/dev/null \
+        | grep -qE "label:[[:space:]]+$label([[:space:]]|\$)"
+    }
+    # Creation is the one step with no portable form: a TPM token is made by
+    # tpm2_ptool, a SoftHSM one by softhsm2-util. The PINs go on these
+    # command lines because neither tool reads a PIN file; /proc is readable
+    # only by this container's own uid, and nothing is written to a log.
+    ensure_token() {
+      token_exists && return 0
+      case $backend in
+      tpm2)
+        [ -e "$router_store/tpm2_pkcs11.sqlite3" ] \
+          || tpm2_ptool init --path "$router_store" >/dev/null
+        tpm2_ptool addtoken --path "$router_store" --pid=1 --label="$token" \
+          --sopin="$(cat "$w/sopin")" --userpin="$(cat "$w/pin")" >/dev/null
+        ;;
+      softhsm)
+        softhsm2-util --init-token --free --label "$token" \
+          --pin "$(cat "$w/pin")" --so-pin "$(cat "$w/sopin")" >/dev/null
+        ;;
+      *) die "unknown MESH_PKI_BACKEND: $backend" ;;
+      esac
+      say "created token $token"
+    }
+    ensure_key() {
+      key_exists && return 0
+      case $backend in
+      tpm2)
+        # tpm2_ptool, not pkcs11-tool --keypairgen: this is the path the
+        # Wyse's tpm2-pkcs11 is known to support (it is what `edge-ca` uses
+        # for the CA keys), and the key it makes is sensitive and
+        # non-extractable because the TPM cannot do otherwise.
+        tpm2_ptool addkey --path "$router_store" --label="$token" \
+          --key-label="$label" --userpin="$(cat "$w/pin")" \
+          --algorithm="rsa$bits" >/dev/null
+        ;;
+      softhsm)
+        # No --private and no --sensitive: measured, the defaults already
+        # give `sensitive, always sensitive, never extractable, local`, and
+        # --private would additionally set CKA_PRIVATE on the *public* half,
+        # which hides it from key_exists above.
+        pkcs11-tool --module "$PKCS11_MODULE" --token-label "$token" --login \
+          --pin "$(cat "$w/pin")" --keypairgen --key-type "rsa:$bits" \
+          --label "$label" --id 01 --usage-sign >/dev/null
+        ;;
+      esac
+      say "generated an RSA-$bits key '$label' in token $token"
+    }
+    ensure_token
+    ensure_key
+
+    # ---- 5. the request, signed by the request's own key ------------------
+    # The private half never moves: this is the proof the token holds it.
+    #
+    # The exit status is deliberately ignored. Measured: openssl writes a
+    # complete, valid CSR and then crashes in OPENSSL_cleanup tearing the
+    # PKCS#11 session down (inside the module, not the provider). The real
+    # gate is the verify on the next line, which is the thing we care about
+    # anyway.
+    key_uri="pkcs11:token=$token;object=$label;type=private?pin-source=file:$w/pin"
+    openssl req -new -key "$key_uri" -sha256 -subj "/O=$org/CN=$router_cn" \
+      -out "$w/router.csr" || true
+    [ -s "$w/router.csr" ] || die "no certification request for $key_uri"
+    openssl req -in "$w/router.csr" -noout -verify >/dev/null \
+      || die "the request for the token key does not verify"
+
+    # ---- 6. the issuing CA signs it, through the TPM ----------------------
+    # mw-pki writes the subject, the SANs, the EKU and the not-a-CA
+    # constraint itself; nothing the request asks for but its public key is
+    # carried over.
+    PKCS11_TOKEN=$edge_token TPM2_PKCS11_STORE=$edge_store \
+      "${MW_PKI_BIN:?MW_PKI_BIN is unset}" server --key "$edge_key" \
+      "$w/issuing.pem" "$w/router.csr" "$w/router.crt" \
+      "$router_cn" "mesh-zenohd.$ns.svc" "mesh-zenohd.$ns.svc.cluster.local" \
+      || die "mw-pki could not sign the router's request"
+
+    # What the sidecar will be given, checked before it is published.
+    cat "$w/router.crt" "$w/issuing.pem" > "$w/chain"
+    cp "$root_in" "$w/ca"
+    # The key haproxy loads is a *provider URI*, not a key: DER
+    # SEQUENCE { VisibleString "PKCS#11 Provider URI v1.0", UTF8String uri }
+    # in a PEM block the pkcs11 provider's own decoder recognises. It is
+    # built here rather than taken from the provider's encoder, because that
+    # encoder re-derives the URI from the token and drops `pin-source` --
+    # and without pin-source haproxy stops at a PIN prompt and never
+    # listens. Measured, both halves.
+    printf 'asn1=SEQUENCE:u\n[u]\nf1=VISIBLESTRING:"PKCS#11 Provider URI v1.0"\nf2=UTF8:%s\n' \
+      "pkcs11:token=$token;object=$label;type=private?pin-source=file:$runtime_pin" > "$w/uri.cnf"
+    openssl asn1parse -genconf "$w/uri.cnf" -noout -out "$w/uri.der"
+    { echo "-----BEGIN PKCS#11 PROVIDER URI-----"
+      base64 "$w/uri.der"
+      echo "-----END PKCS#11 PROVIDER URI-----"; } > "$w/key"
+    openssl verify -x509_strict -purpose sslserver -CAfile "$w/ca" \
+      -untrusted "$w/issuing.pem" "$w/router.crt" >/dev/null \
+      || die "the new certificate does not verify as a server under the root"
+    ! grep -qE 'BEGIN (EC |RSA |ENCRYPTED )?PRIVATE KEY' "$w/chain" "$w/ca" "$w/key" \
+      || die "refusing to publish: a private key is in what would be written"
+
+    # ---- 7. publish and roll ---------------------------------------------
+    kubectl create configmap zenohd-tls \
+      --from-file=ca="$w/ca" --from-file=chain="$w/chain" --from-file=key="$w/key" \
+      --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    say "ConfigMap zenohd-tls written: $router_cn until $(openssl x509 -in "$w/router.crt" -noout -enddate | cut -d= -f2)"
+    if kubectl get deploy mesh-zenohd >/dev/null 2>&1; then
+      kubectl rollout restart deploy/mesh-zenohd >/dev/null
+      say "rolled mesh-zenohd (neither haproxy nor zenohd reloads certificates)"
+    else
+      say "mesh-zenohd is not deployed yet; it will read the ConfigMap when it starts"
+    fi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mesh-pki
+  annotations:
+    # Jobs are immutable; let Flux replace it when the spec changes.
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      serviceAccountName: mesh-pki
+      restartPolicy: OnFailure
+      # The TPM, both token stores and the CA certificates are on the Wyse.
+      nodeSelector: { kubernetes.io/hostname: wyse }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # 987 tss (the TPM device), 2110 edge-ca-admin (both token stores).
+        supplementalGroups: [987, 2110]
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: mesh-pki
+          # Nix-built in the vishnefske.com repo: mw-pki, tpm2-pkcs11,
+          # tpm2_ptool, pkcs11-tool, openssl with pkcs11-provider, kubectl.
+          image: vishnefske/mesh-pki:set-in-kustomization
+          imagePullPolicy: Never
+          command: [bash, /scripts/mesh-pki.sh]
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: TMPDIR, value: /tmp }
+            - { name: SITE_HOST, value: "${SITE_HOST}" }
+            - name: NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - { name: TPM2_PKCS11_TCTI, value: "device:/dev/tpmrm0" }
+            # The issuing CA's token PIN -- the same Secret key the admin pod
+            # reads (ADMIN-TPM.md). mw-pki takes it from the environment and
+            # never puts it on a command line.
+            - name: MW_PKI_PIN
+              valueFrom: { secretKeyRef: { name: admin, key: MW_PKI_PIN } }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: mesh-ca, mountPath: /etc/mesh/ca, readOnly: true }
+            - { name: edge-token, mountPath: /var/lib/tpm2-pkcs11, readOnly: true }
+            - { name: router-token, mountPath: /var/lib/mesh-router/tpm2-pkcs11 }
+            - { name: tmp, mountPath: /tmp }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:
+              memory: 256Mi
+              squat.ai/tpmrm: "1"
+      volumes:
+        - name: scripts
+          configMap: { name: mesh-pki }
+        # The zenoh CA directory on the host: ca.crt (issuing CA then root)
+        # and, after the ceremony, root.crt. Mounted as a directory, not as
+        # two files, because a hostPath of type File refuses to start the pod
+        # when the file is absent -- and root.crt is absent until the
+        # ceremony, which is exactly the case the script must be able to
+        # report.
+        - name: mesh-ca
+          hostPath: { path: /persist/edge-ca/zenoh, type: Directory }
+        # The issuing CA's token: read-only, signing writes nothing.
+        - name: edge-token
+          hostPath: { path: /persist/edge-ca/tpm2-pkcs11, type: Directory }
+        # The router's own token store: writable, because this Job creates
+        # the token and the key in it. Made by the Wyse's NixOS config
+        # (modules/edge-ca.nix, tmpfiles) 0770 root:edge-ca-admin.
+        - name: router-token
+          hostPath: { path: /persist/mesh-router/tpm2-pkcs11, type: Directory }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 8Mi }
+---
+# The same script on a schedule: it reissues once two thirds of the 90-day
+# life is gone, and otherwise prints one line and exits. The pod spec is a
+# copy of the Job's above -- kustomize has no way to share one, and a patch
+# would hide what each actually runs.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mesh-pki-renew
+spec:
+  schedule: "17 4 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      template:
+        spec:
+          serviceAccountName: mesh-pki
+          restartPolicy: OnFailure
+          nodeSelector: { kubernetes.io/hostname: wyse }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            supplementalGroups: [987, 2110]
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: mesh-pki
+              image: vishnefske/mesh-pki:set-in-kustomization
+              imagePullPolicy: Never
+              command: [bash, /scripts/mesh-pki.sh]
+              env:
+                - { name: HOME, value: /tmp }
+                - { name: TMPDIR, value: /tmp }
+                - { name: SITE_HOST, value: "${SITE_HOST}" }
+                - name: NAMESPACE
+                  valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+                - { name: TPM2_PKCS11_TCTI, value: "device:/dev/tpmrm0" }
+                - name: MW_PKI_PIN
+                  valueFrom: { secretKeyRef: { name: admin, key: MW_PKI_PIN } }
+              volumeMounts:
+                - { name: scripts, mountPath: /scripts, readOnly: true }
+                - { name: mesh-ca, mountPath: /etc/mesh/ca, readOnly: true }
+                - { name: edge-token, mountPath: /var/lib/tpm2-pkcs11, readOnly: true }
+                - { name: router-token, mountPath: /var/lib/mesh-router/tpm2-pkcs11 }
+                - { name: tmp, mountPath: /tmp }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: 50m, memory: 64Mi }
+                limits:
+                  memory: 256Mi
+                  squat.ai/tpmrm: "1"
+          volumes:
+            - name: scripts
+              configMap: { name: mesh-pki }
+            - name: mesh-ca
+              hostPath: { path: /persist/edge-ca/zenoh, type: Directory }
+            - name: edge-token
+              hostPath: { path: /persist/edge-ca/tpm2-pkcs11, type: Directory }
+            - name: router-token
+              hostPath: { path: /persist/mesh-router/tpm2-pkcs11, type: Directory }
+            - name: tmp
+              emptyDir: { medium: Memory, sizeLimit: 8Mi }

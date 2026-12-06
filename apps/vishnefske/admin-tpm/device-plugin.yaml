@@ -37,11 +37,28 @@ spec:
             - --domain
             - squat.ai
             - --device
-            # count 1: one pod (the admin) holds the device at a time.
+            # /dev/tpmrm0 is the kernel's TPM *resource manager*, not the raw
+            # /dev/tpm0: it gives every opener its own virtual context and
+            # serialises commands itself, which is exactly what it exists
+            # for. Sharing it between pods is therefore safe, and a count of
+            # 1 was never a hardware limit -- it just meant whichever pod got
+            # there first (the admin) kept the device and everything else
+            # stayed Pending.
+            #
+            # Four holders now want it at once, so 4:
+            #   admin                       signs enrolment CSRs (ADMIN-TPM.md)
+            #   mesh-zenohd/haproxy         holds the router key for every
+            #                               TLS handshake (MESH.md)
+            #   Job mesh-pki               issues the router's certificate
+            #   CronJob mesh-pki-renew     renews it, and can overlap a
+            #                               lingering Job pod
+            # The real contention is the TPM's own throughput (10-50
+            # signatures/s), which no count here changes; haproxy's session
+            # resumption is what keeps that off the critical path.
             - |
               name: tpmrm
               groups:
-                - count: 1
+                - count: 4
                   paths:
                     - path: /dev/tpmrm0
           ports: [{ name: http, containerPort: 8080 }]
