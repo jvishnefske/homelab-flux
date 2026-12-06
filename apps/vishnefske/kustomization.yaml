@@ -40,6 +40,11 @@ images:
   - { name: vishnefske/gerrit, newTag: "8684979" }
   - { name: vishnefske/nats, newTag: "8684979" }
   - { name: vishnefske/admin, newTag: "3f52408" }
+# The mesh front end and its PKI Job (MESH.md): haproxy with OpenSSL 3's
+# pkcs11-provider, and mw-pki with tpm2-pkcs11. Built in the same repo, so
+# they carry the same rev as the images above once deploy-site.sh has run.
+  - { name: vishnefske/mesh-haproxy, newTag: "3f52408" }
+  - { name: vishnefske/mesh-pki, newTag: "3f52408" }
 # Built in the middleware repo (image-zenohd, image-mw-updates; tag = its
 # git rev), preloaded by the same NixOS config.
   - { name: localhost/mw/zenohd, newTag: "1892b89" }

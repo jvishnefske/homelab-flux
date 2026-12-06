@@ -35,3 +35,22 @@ jobs:
           tar xJf shellcheck.txz --strip-components=1 -C "$bin" shellcheck-v0.11.0/shellcheck
           echo "$bin" >> "$GITHUB_PATH"
       - run: scripts/validate.sh
+
+  # The mesh router's provisioning script, run offline against SoftHSM2
+  # instead of the Wyse's TPM (apps/vishnefske/mesh/provision-test.sh). It
+  # needs OpenSSL 3's pkcs11-provider, which Ubuntu 24.04 does not package,
+  # so it runs in Debian trixie -- pinned by digest, like every other image
+  # this repo names.
+  mesh-provision:
+    name: mesh-provision
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            openssl softhsm2 opensc pkcs11-provider ca-certificates
+      - run: apps/vishnefske/mesh/provision-test.sh

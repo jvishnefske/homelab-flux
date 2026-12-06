@@ -51,9 +51,23 @@ admin-tpm-pin wyse="j@192.168.1.143":
       | {{kubectl}} patch secret admin --type merge --patch-file /dev/stdin >/dev/null
     @echo "Secret admin: MW_PKI_PIN set"
 
-# What the `validate` PR check runs (kustomize, kubeconform, python3 + PyYAML, ansible).
+# What the `validate` PR check runs (kustomize, kubeconform, shellcheck,
+# python3 + PyYAML, ansible).
 validate:
     scripts/validate.sh
+
+# The other PR check: the mesh router's provisioning script against SoftHSM2
+# instead of the Wyse's TPM. Needs openssl with pkcs11-provider, softhsm2 and
+# pkcs11-tool (`nix shell nixpkgs#{openssl,softhsm,opensc,pkcs11-provider}`).
+mesh-provision-test:
+    apps/vishnefske/mesh/provision-test.sh
+
+# Rerun the Job that issues the mesh router's certificate (MESH.md). Before
+# the root ceremony it logs "waiting for the root ceremony" and exits 0.
+mesh-pki:
+    {{kubectl}} delete job mesh-pki --ignore-not-found
+    flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
+    {{kubectl}} logs job/mesh-pki --follow
 
 # The OCI artifact Flux is on, and the latest publish runs.
 publish-status:

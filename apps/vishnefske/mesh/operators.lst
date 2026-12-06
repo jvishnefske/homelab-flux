@@ -1,0 +1,15 @@
+# Operator certificate CNs, one per line, exactly as enrolment issues them
+# (`tool-<id>`). HAProxy matches the client certificate's CN against this
+# file (haproxy.cfg, acl `operator`); a tool- CN that is not here is dropped
+# at the front end, however good its certificate. Boards are not listed:
+# a kd240-<id> CN that chains to the mesh root is admitted as a board, and
+# enrolment is its gate (MESH.md, "Enrolling and revoking").
+#
+# Adding an operator is a PR. The ConfigMap generator hash-suffixes this
+# file's ConfigMap, so merging one rolls the router pod and drops every open
+# link; the boards reconnect. Ids are not credentials and this repo is
+# public: use opaque ids.
+#
+# Lines starting with # are comments. The file must never be left with no
+# real entry -- an empty allowlist locks every operator out.
+tool-19cf3637

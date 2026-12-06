@@ -1,21 +1,35 @@
-// Mesh router: mTLS for devices and tools, plain ws for the browser (TLS ends at Traefik).
+// Mesh router. zenohd itself does no TLS: the HAProxy sidecar owns :7447 and
+// terminates mutual TLS with the router key in the Wyse's TPM (MESH.md,
+// "The front end"). What reaches zenohd is already authenticated, and the
+// *link protocol* carries the role:
+//
+//   tcp/127.0.0.1:7448               a board      (HAProxy: CN kd240-*)
+//   unixsock-stream//run/mesh/...    an operator  (HAProxy: CN tool-* and on
+//                                                  the operator allowlist)
+//   ws/0.0.0.0:8000                  the browser  (plain ws, Traefik ends TLS;
+//                                                  ws.yaml is not enabled)
+//
+// Both of the first two are reachable only from inside this pod, so a
+// session's listener is as strong a statement about its identity as its
+// certificate was -- and a much simpler one for the ACL to make. Operators
+// are no longer named here: the allowlist moved to the front end
+// (mesh/operators.lst), where the certificate actually is.
 {
   mode: "router",
-  listen: { endpoints: ["tls/0.0.0.0:7447", "ws/0.0.0.0:8000"] },
+  listen: { endpoints: [
+    "tcp/127.0.0.1:7448",
+    "unixsock-stream//run/mesh/zenohd.sock",
+    "ws/0.0.0.0:8000",
+  ] },
   scouting: { multicast: { enabled: false }, gossip: { enabled: false } },
+  // Router-to-router: none. This router dials nothing; the KD240s dial it.
+  connect: { endpoints: [] },
   plugins_loading: { enabled: false },
   transport: {
     unicast: { max_sessions: 128, accept_pending: 32, accept_timeout: 5000 },
-    link: {
-      // tls block applies to tls/ links only; ws/ ignores it.
-      tls: {
-        root_ca_certificate: "/etc/mesh/tls/ca",
-        listen_certificate: "/etc/mesh/tls/cert",
-        listen_private_key: "/etc/mesh/tls/key",
-        enable_mtls: true,
-        close_link_on_expiration: true,
-      },
-    },
+    // No `link.tls` block: nothing here speaks TLS. Certificate expiry is
+    // now enforced by HAProxy at the handshake, which means it bites on the
+    // next connection rather than on the open one (MESH.md, "Risks").
   },
   access_control: {
     enabled: true,
@@ -42,7 +56,8 @@
         key_exprs: ["app/proc/*/state", "app/telemetry/**"] },
       // A KD240 links router-to-router: its router forwards a put only to
       // subscribers it has been told about, so the tools' subscriptions
-      // must reach it (check.sh --acl, devices behind a router).
+      // must reach it (check.sh --acl, devices behind a router). Without
+      // this rule a publishing client gets nothing through.
       { id: "kd-subscribers", permission: "allow", flows: ["egress"], messages: ["declare_subscriber"],
         key_exprs: ["app/proc/*/state", "app/telemetry/**"] },
       // ---- tools ----
@@ -69,37 +84,23 @@
         "@mw/node/*/sys/trust/info"] },
     ],
     subjects: [
-      // Boards are admitted by trust in the mesh CA alone: with no
-      // cert_common_names that property is a wildcard, so this subject
-      // matches every mTLS link whatever its certificate's CN. The gate is
-      // enrolment, not this file: `mwctl enroll` calls the admin server's
-      // POST /api/enroll, which only the owner's verified Keycloak account
-      // may call, and which signs the CSR through the mesh CA. A new board
-      // therefore needs no edit here, and no pod roll either, which an edit
-      // would force (the ConfigMap generator hash-suffixes the name).
-      //
-      // Revocation is by expiry only: leaves are valid 365 days, there is
-      // no CRL and no OCSP, and close_link_on_expiration (above) drops a
-      // link when its certificate expires. To cut one off sooner, rotate
-      // the mesh CA and re-enrol, or put an explicit cert_common_names
-      // list back here.
-      //
-      // Consequence: a `tool-<id>` certificate matches this subject too,
-      // and across subjects any allow wins (the other subject's deny does
-      // not veto it), so operators now also get the board rules
-      // (kd-announce, kd-queries-in, kd-replies, kd-publish,
-      // kd-subscribers) on top of p-tool's. That is acceptable only
-      // because every certificate this CA issues is the owner's.
-      { id: "kd240", link_protocols: ["tls"] },
-      // Operators stay enumerated: one CN per line, `tool-<id>` as
-      // enrolment issues it. The list must not be empty -- zenohd rejects
-      // an empty one (the field is a non-empty vec), so a subject with no
-      // operator left has to lose the field, which would admit everyone.
-      // Keep `id: "...", ... cert_common_names: [` on one line: check.sh
-      // adds its test CN there.
-      { id: "tool", link_protocols: ["tls"], cert_common_names: [
-        "tool-19cf3637",
-      ] },
+      // Boards: every link on the pod's loopback tcp listener. HAProxy has
+      // already required a certificate that chains to the mesh ROOT and a CN
+      // of the form kd240-<id>, so admission is trust in the root plus
+      // enrolment (`mwctl enroll` -> the admin server's POST /api/enroll,
+      // which only the owner's verified Keycloak account may call;
+      // ADMIN-TPM.md). A new board therefore needs no edit here and no pod
+      // roll, which an edit would force -- the ConfigMap generator
+      // hash-suffixes the name.
+      { id: "kd240", link_protocols: ["tcp"] },
+      // Operators: every link on the unix socket. HAProxy sends a session
+      // there only when its certificate's CN starts `tool-` AND that exact
+      // CN is a line of mesh/operators.lst, so operators stay explicitly
+      // named -- adding one is still a PR. The CN is not visible here at
+      // all, which is the point: a tool no longer accidentally matches the
+      // board subject, so it no longer inherits the board rules (it used
+      // to, and MESH.md listed that as a wart).
+      { id: "tool", link_protocols: ["unixsock-stream"] },
       { id: "browser", link_protocols: ["ws"] },
     ],
     policies: [

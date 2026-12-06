@@ -96,9 +96,11 @@
     external_secrets:
       - { name: pubsub-tls, keys: [tls.crt, tls.key, ca.crt] }
       - { name: pubsub-users, keys: [users.conf] }
-      # The mesh router's TLS (MESH.md): from the SoftHSM mesh CA, created
-      # with kubectl, not by edge-ca; only verified here.
-      - { name: zenohd-tls, keys: [ca, cert, key] }
+      # The mesh router's TLS is no longer here. Its chain is ConfigMap
+      # zenohd-tls, written in the cluster by Job mesh-pki, and holds no
+      # private key -- the key is in the Wyse's TPM (MESH.md). Its token PIN
+      # is Secret mesh-router-pin, which the same Job generates and owns, so
+      # there is nothing for this playbook to carry or verify.
 
   module_defaults:
     group/kubernetes.core.k8s:
