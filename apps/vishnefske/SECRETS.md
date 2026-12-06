@@ -78,12 +78,11 @@ user means regenerating both `updates-dictionary` and
   Put its secret in `secrets.env` as `OIDC_POMODORO_SECRET`. The owner user
   (`POMODORO_OWNER_EMAIL`) needs a verified email address in Keycloak.
 - **Keycloak realm settings and Google sign-in**: the `keycloak-config` Job
-  (`apps/vishnefske/keycloak-config.yaml`) turns self-registration off and,
-  when Secret `google-oauth` exists, makes the identity provider `google`
-  (every app behind Keycloak gets a Google button, for users that already
-  exist: a Google account with no matching local user is refused, not
-  created, and the first Google sign-in asks for that user's local password
-  once, to link the two). Make the Secret with
+  (`apps/vishnefske/keycloak-config.yaml`) makes the realm passwordless (see
+  **Signing in** below) and, when Secret `google-oauth` exists, makes the
+  identity provider `google`: every app behind Keycloak gets a Google button,
+  for users that already exist. A Google account with no matching local user
+  is refused, not created. Make the Secret with
   `just google-oauth`: it pipes the client id and secret out of `~/.env`
   (or the file you name) into the cluster, writes no file and prints no
   value. In Google Cloud Console the OAuth client needs the authorized
@@ -92,12 +91,56 @@ user means regenerating both `updates-dictionary` and
   The same Job also gives every client in the realm the `email` and `profile`
   scopes (the realm import left them out, so each app's
   `scope=openid email profile` came back as `invalid_scope`), requires PKCE
-  S256 on client `admin`, keeps the owner in the group `express-admins`, and
-  prints whether the owner's account is ready to sign in. Its log is the
-  place to look when a login fails: `just keycloak-config` reruns it.
+  S256 on client `admin`, turns the OAuth password grant off on every client,
+  keeps the owner in the group `express-admins`, and prints whether the
+  owner's account is ready to sign in. Its log is the place to look when a
+  login fails: `just keycloak-config` reruns it.
+- **Signing in (passwordless)**: the `vishnefske` realm has no password form
+  anywhere. A **passkey** (WebAuthn passwordless: Face ID, Touch ID, or a
+  security key) is the login, and **Google** is the backup and the way in for
+  the first sign-in. The login page asks for an identifier and offers the
+  passkey and a Google button; there is no password field, no "forgot
+  password" link and no registration link, and the OAuth password grant is
+  off on every client.
+  - **Bootstrapping an account** (how the owner gets in the first time, and
+    how any new user does): the user must already exist in the realm with a
+    **verified email** that matches their Google address, and no password.
+    They open an app, choose **Sign in with Google**, and Keycloak links the
+    Google account to the existing local user by email. The owner is then
+    asked to **register a passkey** straight away, because the Job sets the
+    `webauthn-register-passwordless` required action on the owner while the
+    owner has no passkey. After that, the passkey is the login and Google
+    stays as the backup.
+  - A user who has no passkey yet and types their identifier gets a dead end
+    ("No passkey on this account yet. Sign in with Google to set one up."),
+    never a password prompt. That is deliberate: offering passkey
+    *registration* from the login page would let anyone who knows a username
+    enrol their own passkey on that account.
+  - Any user who has a passkey or a Google identity has their `password`
+    credential deleted by the Job. A user with neither keeps what they have,
+    because removing it would leave them no way in; the Job logs that instead.
+  - **Break glass**: the **master** realm is untouched and still has its
+    bootstrap admin and password (Secret `keycloak`,
+    `KC_BOOTSTRAP_ADMIN_USERNAME/PASSWORD`). Sign in to
+    `https://auth.<SITE_HOST>/admin/` as that admin to reset a user in the
+    `vishnefske` realm: delete a stale passkey credential, re-add the
+    `webauthn-register-passwordless` required action, or re-link Google. That
+    is the way back in if every passkey is lost.
 - **Keycloak users**: the realm is imported without users, and self-registration
-  is off, so create them in the admin console. The admin console admits only
-  the owner email (`POMODORO_OWNER_EMAIL`), and it must be verified. The first account to log in to Gerrit becomes its administrator.
+  is off, so create them in the admin console: **Users > Add user**, with the
+  email set and **Email verified** on, and **no password**. The admin console
+  admits only the owner email (`POMODORO_OWNER_EMAIL`), and it must be
+  verified. The first account to log in to Gerrit becomes its administrator.
+
+  **Set the username to the same address as the email, or to something that
+  is not an email address at all.** Keycloak's broker matches a Google login
+  against local *usernames* as well as emails (the realm allows signing in
+  with an email, so it tries the Google address as a username too), and on a
+  username match it links without comparing the email. A user whose username
+  is an address they do not own — say username `someone@gmail.com` with
+  verified email `someone@example.com` — could therefore be signed into by
+  whoever owns that Google address. Username equal to the verified email makes
+  the two checks the same check.
   The `keycloak-config` Job's log says in one line whether that account is
-  usable (`owner readiness: ...`): enabled, email verified, a password set,
-  no required action pending. It only reports; it never changes the user.
+  usable (`owner readiness: ...`): enabled, email verified, and whether it
+  has a passkey or a federated identity to bootstrap one with.

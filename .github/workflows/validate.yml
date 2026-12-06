@@ -22,11 +22,16 @@ jobs:
           bin=$HOME/.local/bin; mkdir -p "$bin"; cd "$(mktemp -d)"
           curl --proto =https --tlsv1.2 -fsSLo kustomize.tgz https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz
           curl --proto =https --tlsv1.2 -fsSLo kubeconform.tgz https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          # Pinned, not the runner image's: a new shellcheck release must not
+          # be able to change what this gate says.
+          curl --proto =https --tlsv1.2 -fsSLo shellcheck.txz https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
           sha256sum -c <<SUMS
           cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61  kustomize.tgz
           9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  kubeconform.tgz
+          8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  shellcheck.txz
           SUMS
           tar xzf kustomize.tgz -C "$bin" kustomize
           tar xzf kubeconform.tgz -C "$bin" kubeconform
+          tar xJf shellcheck.txz --strip-components=1 -C "$bin" shellcheck-v0.11.0/shellcheck
           echo "$bin" >> "$GITHUB_PATH"
       - run: scripts/validate.sh

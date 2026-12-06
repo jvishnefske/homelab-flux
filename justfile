@@ -13,8 +13,9 @@ express-secrets:
     {{kubectl}} delete job express-secrets --ignore-not-found
     flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
 
-# (Registration off, and the Google identity provider if Secret google-oauth
-# exists; apps/vishnefske/keycloak-config.yaml.)
+# (The passwordless browser flow, the passkey policy, registration off, and
+# the Google identity provider if Secret google-oauth exists;
+# apps/vishnefske/keycloak-config.yaml.)
 # Rerun the Job that applies Keycloak's realm settings
 keycloak-config:
     {{kubectl}} delete job keycloak-config --ignore-not-found

@@ -3,6 +3,127 @@
 # (the Keycloak image has no kcadm). It runs once per spec change and is
 # idempotent; `just keycloak-config` runs it again.
 #
+# The realm is PASSWORDLESS. There is no password form anywhere in it: a
+# passkey (WebAuthn passwordless, Face ID on an iPhone) is the login, and
+# Google is the backup and the way in for the very first sign-in. Keycloak
+# 26.8 is what this targets; the authenticator provider ids and the passkeys
+# policy fields below are that version's.
+#
+#   browser flow   `passwordless`, bound as the realm's browser flow:
+#                    Cookie                              ALTERNATIVE
+#                    Identity Provider Redirector        ALTERNATIVE
+#                    passwordless forms                  ALTERNATIVE
+#                      Username Form                     REQUIRED
+#                      passwordless passkey              CONDITIONAL
+#                        Condition - user configured     REQUIRED
+#                        Condition - credential          REQUIRED
+#                        WebAuthn Passwordless           REQUIRED
+#                      passwordless no passkey           CONDITIONAL
+#                        Condition - credential          REQUIRED
+#                        Deny access                     REQUIRED
+#                  The form asks for an identifier and never a password, and
+#                  the Google button sits on it (the realm's identity
+#                  providers are rendered by the same template).
+#                  `Condition - user configured` runs the passkey step only
+#                  for a user who already HAS a passwordless credential.
+#                  That is the point: offering passkey *registration* from
+#                  the login page would let anyone who knows a username
+#                  enrol their own passkey on that account. A user without
+#                  one gets a dead end instead (Deny access, with the
+#                  message below), never a password prompt and never a
+#                  registration form.
+#                  The two `Condition - credential` steps are what make it
+#                  correct rather than merely plausible. With passkeys
+#                  enabled the Username Form itself verifies a conditional-UI
+#                  assertion and marks the login done, so without them a
+#                  passkey user would be challenged a second time by the
+#                  explicit WebAuthn step. Both are
+#                  `credentials=webauthn-passwordless, included=false`, which
+#                  reads "no passkey has been used yet in this login": it
+#                  turns the passkey subflow off once one has been, and turns
+#                  the dead end on when none ever was. The dead end cannot be
+#                  written as `Condition - sub-flow executed` on the passkey
+#                  subflow, because a conditional subflow that is skipped
+#                  records no execution status at all, so `not-executed`
+#                  would also be true on a successful passkey login and deny
+#                  it.
+#                  Rebuilt whenever its shape or an authenticator config
+#                  differs from the above, which is how a change here reaches
+#                  a realm that already has the flow. The realm is unbound to
+#                  the built-in `browser` flow for the moment that takes, and
+#                  that fallback is fail-closed: it is a password form, and
+#                  nobody in this realm has a password, so a Job that dies
+#                  mid-rebuild leaves Google as the only way in rather than a
+#                  weaker one.
+#   passkey policy the WebAuthn *passwordless* policy: rp entity name
+#                  "Vishnefske Services", user verification and discoverable
+#                  credential both required (a passkey that is resident on
+#                  the device and confirmed by Face ID or a PIN, not a bare
+#                  possession check), attestation none (no attestation means
+#                  nothing to correlate across sites), attachment
+#                  unspecified so the iPhone's platform authenticator and a
+#                  USB security key are both allowed, ES256 and RS256. The rp
+#                  id is left empty, which means Keycloak uses the auth host
+#                  itself; setting it wrong silently breaks registration.
+#                  `PasskeysEnabled` with `Mediation=conditional` is what
+#                  puts `autocomplete="username webauthn"` on the identifier
+#                  field, so Safari offers the passkey from the keyboard
+#                  without the owner typing anything.
+#   required action `webauthn-register-passwordless`, enabled but NOT a
+#                  default action. Enabled is what lets a passkey be
+#                  registered at all; default would put the action on every
+#                  user created from then on, which with self-registration is
+#                  a way to enrol a passkey on a fresh account. The Job sets
+#                  the action on the owner while the owner has no passwordless
+#                  credential, so the first Google sign-in asks for a passkey
+#                  straight away. A user who already has one is left alone.
+#   no passwords   `resetPasswordAllowed` off (a "forgot password" link is a
+#                  password flow and an email loop into an account with no
+#                  password), self-registration off, and
+#                  `directAccessGrantsEnabled` off on every client in the
+#                  realm, which is the OAuth password grant: a password form
+#                  that lives in whatever client calls it. Nothing here needs
+#                  it (mwctl uses the device flow, the apps use the code
+#                  flow), and the realm's own `admin-cli` is included because
+#                  it is a password-grant door into the realm like any other.
+#                  The Job's own login is to the MASTER realm's `admin-cli`,
+#                  which this never touches.
+#                  `password` stays in the realm's required credentials. It
+#                  looks contradictory and is not: the login template wraps
+#                  the whole identifier form in `<#if realm.password>`, so
+#                  clearing it renders an empty page. No authenticator in the
+#                  flow validates a password, so there is no path that asks
+#                  for one.
+#   password sweep every user who has a passkey or a federated identity has
+#                  any `password` credential deleted: a password that still
+#                  exists is still a way in, even with no form that uses it
+#                  (an admin console login, a flow added later). A user with
+#                  neither keeps what they have and is reported instead,
+#                  because that would be taking away their last way in.
+#   Google         the identity provider `google`, when Secret google-oauth
+#                  (client-id, client-secret) exists. Without it nothing
+#                  happens. The Secret is made by `just google-oauth`, which
+#                  pipes the values out of ~/.env straight into the cluster.
+#                  In Google Cloud Console the OAuth client needs this
+#                  authorized redirect URI:
+#                    https://auth.${SITE_HOST}/realms/vishnefske/broker/google/endpoint
+#                  Its first-login flow is
+#                  `google-existing-users-passwordless`: Detect existing
+#                  broker user, then Automatically set existing user. No
+#                  password re-authentication (the owner has no password to
+#                  re-authenticate with, which is the whole point), no review
+#                  profile, and NO Create User If Unique, so a Google account
+#                  that matches no local user is refused with
+#                  "User ... does not exist. Please contact your
+#                  administrator." rather than becoming an account. That
+#                  refusal is Keycloak's own behaviour for a flow without
+#                  create-user-if-unique, not something configured here.
+#                  `trustEmail` is on for google only: Google verifies the
+#                  addresses it asserts, and Automatically set existing user
+#                  refuses to link an email-matched account without it, which
+#                  would dead-end the one bootstrap path there is. Matching
+#                  is by email (duplicate emails are off, so an address picks
+#                  exactly one user).
 #   client scopes  the OpenID Connect scopes `email` and `profile`, with
 #                  Keycloak's own protocol mappers, and both as *default*
 #                  scopes of every client in the realm. The realm was
@@ -29,39 +150,16 @@
 #                  but only on its first run: it stops as soon as Secret
 #                  express exists, so an owner user made afterwards never got
 #                  in. Here it converges on every run.
-#   owner account  a read-only report on whether the owner (OWNER_EMAIL, from
+#   owner account  a report on whether the owner (OWNER_EMAIL, from
 #                  cluster-vars POMODORO_OWNER_EMAIL) can actually sign in:
-#                  the user exists, is enabled, has a verified email, has a
-#                  password, and has no required action pending. Nothing about
-#                  the user is changed and no secret or hash is printed. This
-#                  is the one thing the Job cannot fix for you: registration
-#                  is off and Google admits existing users only, so the
-#                  account is made by hand in the admin console.
-#   registration   turned off. The realm was imported with self-registration
-#                  on and no email verification, so anyone could make an
-#                  account in the realm Gerrit, Gitea and the admin console
-#                  trust. Accounts are made by an admin.
-#   Google         the identity provider `google`, when Secret google-oauth
-#                  (client-id, client-secret) exists. Without it nothing
-#                  happens. The Secret is made by `just google-oauth`, which
-#                  pipes the values out of ~/.env straight into the cluster.
-#                  In Google Cloud Console the OAuth client needs this
-#                  authorized redirect URI:
-#                    https://auth.${SITE_HOST}/realms/vishnefske/broker/google/endpoint
-#                  Existing users only: its first-login flow
-#                  (broker-existing-users-only) needs a local user that the
-#                  Google account matches, and makes that user prove it by
-#                  typing the local password once; later sign-ins go
-#                  straight through. A Google account with no local user is
-#                  refused. Keycloak's default flow would make a new user for
-#                  any Google account, which is registration by another door,
-#                  and linking by email alone would trust whatever address
-#                  the account claims or a username that merely looks like
-#                  it. trustEmail is off: the local user's own verified
-#                  email is what the admin console checks. So make users
-#                  with a password and a verified email (make-owner.sh).
+#                  the user exists, is enabled, has a verified email, and has
+#                  either a passkey or a Google identity to bootstrap one
+#                  with. Only the *types* of the credentials are read, never
+#                  a value or a hash.
 #
-# Users are not made here.
+# Users are not made here, and the MASTER realm is not touched at all: its
+# bootstrap admin keeps its password and the admin console stays reachable,
+# which is the break-glass path if every passkey is lost.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -110,53 +208,255 @@ data:
     api() { curl -fsS -H @"$hdr" -H 'Content-Type: application/json' "$@"; }
     code() { curl -sS -o /dev/null -w '%{http_code}' -H @"$hdr" "$@"; }
     client_uuid() { api "$kc/admin/realms/$realm/clients?clientId=$1" | jq -r '.[0].id // empty'; }
+    uri() { printf '%s' "$1" | jq -rR '@uri'; }   # flow aliases have spaces in them
 
     until login; do echo "waiting for Keycloak"; sleep 10; done
 
-    # --- self-registration off
-    if [ "$(api "$kc/admin/realms/$realm" | jq -r .registrationAllowed)" != false ]; then
-      api -X PUT --data '{"registrationAllowed": false}' "$kc/admin/realms/$realm" >/dev/null
-      echo "self-registration turned off"
-    else
-      echo "self-registration is off"
-    fi
+    auth="$kc/admin/realms/$realm/authentication"
+    flows="$auth/flows"
 
-    # --- duplicate emails off: an email picks one user
-    if [ "$(api "$kc/admin/realms/$realm" | jq -r .duplicateEmailsAllowed)" != false ]; then
-      api -X PUT --data '{"duplicateEmailsAllowed": false}' "$kc/admin/realms/$realm" >/dev/null
-      echo "duplicate emails turned off"
-    fi
-
-    # --- first-login flow for identity providers: existing users only, and
-    # they prove it. "Detect existing broker user" finds a local user (by
-    # email or username) and, REQUIRED, a Google account that matches nobody
-    # fails the flow instead of becoming a user. The second step asks for that
-    # user's password ("Username Password Form for identity provider
-    # reauthentication"), so a matching address or look-alike username alone
-    # links nothing. Keycloak's own flow adds "Create User If Unique", left out.
-    wanted="idp-detect-existing-broker-user idp-username-password-form"
-    flow=broker-existing-users-only
-    flows="$kc/admin/realms/$realm/authentication/flows"
-    if [ -z "$(api "$flows" | jq -r --arg a "$flow" '.[] | select(.alias==$a) | .id')" ]; then
-      api -X POST --data "$(jq -n --arg a "$flow" '{alias: $a, providerId: "basic-flow", topLevel: true, builtIn: false,
-        description: "Link a broker login to the existing user with the same email; never create users"}')" "$flows" >/dev/null
-      echo "created authentication flow $flow"
-    fi
-    # an earlier version linked automatically: take that step out
-    api "$flows/$flow/executions" | jq -r '.[] | select(.providerId=="idp-auto-link") | .id' | while read -r id; do
-      api -X DELETE "$kc/admin/realms/$realm/authentication/executions/$id" >/dev/null
-      echo "removed idp-auto-link from $flow"
-    done
-    for p in $wanted; do
-      if ! api "$flows/$flow/executions" | jq -e --arg p "$p" 'any(.[]; .providerId==$p)' >/dev/null; then
-        api -X POST --data "$(jq -n --arg p "$p" '{provider: $p}')" "$flows/$flow/executions/execution" >/dev/null
-        echo "added $p to $flow"
+    # --- the realm's login settings
+    # registrationAllowed: the realm was imported with self-registration on
+    # and no email verification, so anyone could make an account in the realm
+    # Gerrit, Gitea and the admin console trust.
+    # resetPasswordAllowed: "forgot password" is a password flow, and an email
+    # loop into an account that has no password to reset.
+    # duplicateEmailsAllowed: an address must pick exactly one user, because
+    # that is what the Google first-login flow matches on.
+    for s in registrationAllowed:false resetPasswordAllowed:false duplicateEmailsAllowed:false; do
+      key=${s%%:*}; val=${s#*:}
+      if [ "$(api "$kc/admin/realms/$realm" | jq -r ".$key")" != "$val" ]; then
+        api -X PUT --data "$(jq -n --arg k "$key" --argjson v "$val" '{($k): $v}')" \
+          "$kc/admin/realms/$realm" >/dev/null
+        echo "realm $key set to $val"
       fi
     done
-    api "$flows/$flow/executions" | jq -c '.[] | select(.requirement != "REQUIRED")' | while read -r ex; do
-      printf '%s' "$ex" | jq '.requirement = "REQUIRED"' | api -X PUT --data @- "$flows/$flow/executions" >/dev/null
-      echo "set $(printf '%s' "$ex" | jq -r .providerId) to REQUIRED"
+
+    # --- WebAuthn passwordless policy, and passkeys in the identifier field
+    # Only the *passwordless* policy matters here: the two-factor one
+    # (webAuthnPolicy*, no "Passwordless") belongs to a second-factor key
+    # after a password, which this realm has no flow for.
+    want_policy=$(jq -n '{
+      webAuthnPolicyPasswordlessRpEntityName: "Vishnefske Services",
+      webAuthnPolicyPasswordlessSignatureAlgorithms: ["ES256", "RS256"],
+      webAuthnPolicyPasswordlessUserVerificationRequirement: "required",
+      webAuthnPolicyPasswordlessResidentKey: "required",
+      webAuthnPolicyPasswordlessAttestationConveyancePreference: "none",
+      webAuthnPolicyPasswordlessAuthenticatorAttachment: "not specified",
+      webAuthnPolicyPasswordlessPasskeysEnabled: true,
+      webAuthnPolicyPasswordlessMediation: "conditional"}')
+    # requireResidentKey is the pre-26.7 spelling and is read only when
+    # residentKey is "not specified": set residentKey and leave it alone.
+    have_policy=$(api "$kc/admin/realms/$realm" |
+      jq --argjson w "$want_policy" '[to_entries[] | select(.key | IN($w | keys[]))] | from_entries')
+    if [ "$(printf '%s' "$have_policy" | jq -cS .)" != "$(printf '%s' "$want_policy" | jq -cS .)" ]; then
+      printf '%s' "$want_policy" | api -X PUT --data @- "$kc/admin/realms/$realm" >/dev/null
+      echo "WebAuthn passwordless policy set (user verification and discoverable credential required, passkeys in the identifier field)"
+    fi
+
+    # --- the passkey registration action
+    # enabled, so a passkey can be registered at all; not a default action,
+    # which would put it on every user created from then on.
+    ra="$auth/required-actions/webauthn-register-passwordless"
+    if ! api "$ra" >/dev/null 2>&1; then
+      echo "Keycloak has no required action webauthn-register-passwordless: it cannot register passkeys" >&2
+      exit 1
+    fi
+    if [ "$(api "$ra" | jq -r '[.enabled, .defaultAction] | @tsv')" != "$(printf 'true\tfalse')" ]; then
+      api "$ra" | jq '.enabled = true | .defaultAction = false' | api -X PUT --data @- "$ra" >/dev/null
+      echo "required action webauthn-register-passwordless: enabled, not a default action"
+    fi
+
+    # --- the browser flow: a passkey, or Google, and no password
+    flow=passwordless
+    forms="passwordless forms"
+    sub_yes="passwordless passkey"
+    sub_no="passwordless no passkey"
+    deny_msg="No passkey on this account yet. Sign in with Google to set one up."
+    # "no passkey has been used yet in this login": turns the passkey step off
+    # once one has been, and turns the dead end on when none ever was.
+    not_yet='{"credentials":"webauthn-passwordless","included":"false"}'
+
+    # level:requirement:provider-or-subflow-alias:authenticator-config
+    want_flow=$(jq -rn --arg forms "$forms" --arg yes "$sub_yes" --arg no "$sub_no" \
+      --argjson n "$not_yet" --arg d "$deny_msg" '
+      [ "0:ALTERNATIVE:auth-cookie:-",
+        "0:ALTERNATIVE:identity-provider-redirector:-",
+        "0:ALTERNATIVE:\($forms):-",
+        "1:REQUIRED:auth-username-form:-",
+        "1:CONDITIONAL:\($yes):-",
+        "2:REQUIRED:conditional-user-configured:-",
+        "2:REQUIRED:conditional-credential:\($n | tojson)",
+        "2:REQUIRED:webauthn-authenticator-passwordless:-",
+        "1:CONDITIONAL:\($no):-",
+        "2:REQUIRED:conditional-credential:\($n | tojson)",
+        "2:REQUIRED:deny-access-authenticator:\({denyErrorMessage: $d} | tojson)"
+      ] | join("\n")')
+
+    # The shape as it actually is, with each authenticator config resolved, so
+    # that changing a message or a condition here reaches a realm that already
+    # has the flow.
+    have_flow=
+    if api "$flows" | jq -e --arg a "$flow" 'any(.[]; .alias==$a)' >/dev/null; then
+      have_flow=$(api "$flows/$(uri "$flow")/executions" |
+        jq -r '.[] | [(.level|tostring), .requirement, (.providerId // .displayName),
+                      (.authenticationConfig // "-")] | @tsv' |
+        while IFS=$(printf '\t') read -r lvl req key cfg; do
+          [ "$cfg" = - ] || cfg=$(api "$auth/config/$cfg" | jq -cS .config)
+          printf '%s:%s:%s:%s\n' "$lvl" "$req" "$key" "$cfg"
+        done)
+    fi
+
+    if [ "$have_flow" = "$want_flow" ] &&
+       [ "$(api "$kc/admin/realms/$realm" | jq -r .browserFlow)" = "$flow" ]; then
+      echo "browser flow $flow is in place (passkey or Google, no password form)"
+    else
+      mkflow() { # parent-alias child-alias description
+        api -X POST --data "$(jq -n --arg a "$2" --arg d "$3" \
+          '{alias: $a, type: "basic-flow", description: $d}')" \
+          "$flows/$(uri "$1")/executions/flow" >/dev/null
+      }
+      mkexec() { # parent-alias provider
+        api -X POST --data "$(jq -n --arg p "$2" '{provider: $p}')" \
+          "$flows/$(uri "$1")/executions/execution" >/dev/null
+      }
+      # The execution is written back exactly as it was read, with only the
+      # requirement changed: `priority` is a primitive on the server side, so
+      # a body that leaves it out silently resets it to 0 and reorders the flow.
+      setreq() { # parent-alias provider-or-alias requirement
+        local ex
+        ex=$(api "$flows/$(uri "$1")/executions" |
+          jq -c --arg k "$2" --arg r "$3" \
+            'map(select((.providerId // .displayName) == $k))[0] // empty | .requirement = $r')
+        # Without this, a miss would PUT a body with no id and Keycloak would
+        # answer 404 with nothing said about which step was wrong.
+        [ -n "$ex" ] || { echo "no execution $2 under $1 to set to $3" >&2; exit 1; }
+        printf '%s' "$ex" | api -X PUT --data @- "$flows/$(uri "$1")/executions" >/dev/null
+      }
+      setcfg() { # parent-alias provider config-alias config-json
+        local id
+        id=$(api "$flows/$(uri "$1")/executions" |
+          jq -r --arg k "$2" 'map(select((.providerId // .displayName) == $k))[0].id')
+        jq -n --arg a "$3" --argjson c "$4" '{alias: $a, config: $c}' |
+          api -X POST --data @- "$auth/executions/$id/config" >/dev/null
+      }
+
+      # A bound flow cannot be deleted. The built-in browser flow is the
+      # fallback for the moment this takes, and it is fail-closed: it asks for
+      # a password and nobody in this realm has one.
+      if [ "$(api "$kc/admin/realms/$realm" | jq -r .browserFlow)" = "$flow" ]; then
+        api -X PUT --data '{"browserFlow": "browser"}' "$kc/admin/realms/$realm" >/dev/null
+      fi
+      old=$(api "$flows" | jq -r --arg a "$flow" '.[] | select(.alias==$a) | .id')
+      if [ -n "$old" ]; then
+        api -X DELETE "$flows/$old" >/dev/null
+        echo "browser flow $flow: shape or message changed, rebuilding"
+      fi
+
+      api -X POST --data "$(jq -n --arg a "$flow" '{alias: $a, providerId: "basic-flow",
+        topLevel: true, builtIn: false,
+        description: "A passkey (WebAuthn passwordless) or Google. No password form anywhere."}')" \
+        "$flows" >/dev/null
+      mkexec "$flow" auth-cookie
+      setreq "$flow" auth-cookie ALTERNATIVE
+      mkexec "$flow" identity-provider-redirector
+      setreq "$flow" identity-provider-redirector ALTERNATIVE
+      mkflow "$flow" "$forms" "An identifier, then a passkey. Never a password."
+      setreq "$flow" "$forms" ALTERNATIVE
+      mkexec "$forms" auth-username-form
+      setreq "$forms" auth-username-form REQUIRED
+      mkflow "$forms" "$sub_yes" "Only for a user who already has a passkey"
+      setreq "$forms" "$sub_yes" CONDITIONAL
+      mkexec "$sub_yes" conditional-user-configured
+      setreq "$sub_yes" conditional-user-configured REQUIRED
+      mkexec "$sub_yes" conditional-credential
+      setreq "$sub_yes" conditional-credential REQUIRED
+      mkexec "$sub_yes" webauthn-authenticator-passwordless
+      setreq "$sub_yes" webauthn-authenticator-passwordless REQUIRED
+      mkflow "$forms" "$sub_no" "No passkey was used: stop, and say what to do"
+      setreq "$forms" "$sub_no" CONDITIONAL
+      mkexec "$sub_no" conditional-credential
+      setreq "$sub_no" conditional-credential REQUIRED
+      mkexec "$sub_no" deny-access-authenticator
+      setreq "$sub_no" deny-access-authenticator REQUIRED
+      setcfg "$sub_yes" conditional-credential passkey-not-yet-used "$not_yet"
+      setcfg "$sub_no" conditional-credential no-passkey-used "$not_yet"
+      setcfg "$sub_no" deny-access-authenticator no-passkey-dead-end \
+        "$(jq -n --arg d "$deny_msg" '{denyErrorMessage: $d}')"
+
+      got=$(api "$flows/$(uri "$flow")/executions" |
+        jq -r '.[] | [(.level|tostring), .requirement, (.providerId // .displayName),
+                      (.authenticationConfig // "-")] | @tsv' |
+        while IFS=$(printf '\t') read -r lvl req key cfg; do
+          [ "$cfg" = - ] || cfg=$(api "$auth/config/$cfg" | jq -cS .config)
+          printf '%s:%s:%s:%s\n' "$lvl" "$req" "$key" "$cfg"
+        done)
+      if [ "$got" != "$want_flow" ]; then
+        echo "browser flow $flow was not built as intended:" >&2
+        diff <(printf '%s\n' "$want_flow") <(printf '%s\n' "$got") >&2 || true
+        exit 1
+      fi
+      api -X PUT --data "$(jq -n --arg f "$flow" '{browserFlow: $f}')" "$kc/admin/realms/$realm" >/dev/null
+      echo "browser flow $flow built and bound (passkey or Google, no password form)"
+    fi
+
+    # --- Google's first-login flow: link to the existing user, never create one
+    # "Detect existing broker user" finds the local user with the same email
+    # and, REQUIRED, a Google account that matches nobody fails the flow
+    # instead of becoming a user ("Create User If Unique" is deliberately
+    # absent). "Automatically set existing user" then links the two. There is
+    # no password step: the owner has no password, which is the point of all
+    # of this. "Review profile" is left out rather than configured off,
+    # because the authenticator can still be reached through a link-duplicates
+    # page when it is merely set to "off".
+    ffa=google-existing-users-passwordless
+    want_broker="idp-detect-existing-broker-user idp-auto-link"
+    if [ -z "$(api "$flows" | jq -r --arg a "$ffa" '.[] | select(.alias==$a) | .id')" ]; then
+      api -X POST --data "$(jq -n --arg a "$ffa" '{alias: $a, providerId: "basic-flow",
+        topLevel: true, builtIn: false,
+        description: "Link a Google login to the existing user with the same email. Never create a user, never ask for a password."}')" \
+        "$flows" >/dev/null
+      echo "created authentication flow $ffa"
+    fi
+    # Any authenticator that does not belong is removed: a password form in
+    # this flow is exactly what this change is undoing. A subflow (no
+    # providerId) is reported rather than deleted, because deleting one takes
+    # its children with it and the ids collected here would then be stale.
+    api "$flows/$(uri "$ffa")/executions" |
+      jq -r --arg w "$want_broker" '.[]
+        | select(.providerId != null and (.providerId | IN(($w | split(" "))[]) | not))
+        | "\(.id)\t\(.providerId)"' |
+      while IFS=$(printf '\t') read -r id p; do
+        [ -n "$id" ] || continue
+        api -X DELETE "$auth/executions/$id" >/dev/null
+        echo "removed $p from $ffa: it does not belong there"
+      done
+    if api "$flows/$(uri "$ffa")/executions" | jq -e 'any(.[]; .providerId == null)' >/dev/null; then
+      echo "authentication flow $ffa has a subflow that this script did not put there; remove it by hand" >&2
+      exit 1
+    fi
+    for p in $want_broker; do
+      if ! api "$flows/$(uri "$ffa")/executions" | jq -e --arg p "$p" 'any(.[]; .providerId==$p)' >/dev/null; then
+        api -X POST --data "$(jq -n --arg p "$p" '{provider: $p}')" \
+          "$flows/$(uri "$ffa")/executions/execution" >/dev/null
+        echo "added $p to $ffa"
+      fi
     done
+    api "$flows/$(uri "$ffa")/executions" | jq -c '.[] | select(.requirement != "REQUIRED")' |
+      while read -r ex; do
+        [ -n "$ex" ] || continue
+        printf '%s' "$ex" | jq '.requirement = "REQUIRED"' |
+          api -X PUT --data @- "$flows/$(uri "$ffa")/executions" >/dev/null
+        echo "set $(printf '%s' "$ex" | jq -r .providerId) to REQUIRED in $ffa"
+      done
+    # Order matters as much as membership here: "Automatically set existing
+    # user" reads the note that "Detect existing broker user" writes, so the
+    # other way round it finds nothing and Google dead-ends for everyone.
+    got_broker=$(api "$flows/$(uri "$ffa")/executions" | jq -r '[.[].providerId] | join(" ")')
+    if [ "$got_broker" != "$want_broker" ]; then
+      echo "authentication flow $ffa is in the wrong order: want [$want_broker], got [$got_broker]" >&2
+      exit 1
+    fi
 
     # --- client scopes email and profile
     # Keycloak refuses a login that asks for a scope the client does not have
@@ -259,6 +559,27 @@ data:
       fi
     done
 
+    # --- the password grant, off everywhere
+    # directAccessGrantsEnabled is OAuth's password grant: a username and a
+    # password posted straight to the token endpoint, which is a password form
+    # in whatever client offers it. Nothing in this realm needs it (mwctl uses
+    # the device flow, the apps use the authorization code flow), and the
+    # realm's own admin-cli is included, because it is such a door too. The
+    # Job's own login is to the MASTER realm's admin-cli, not this one.
+    api "$kc/admin/realms/$realm/clients" |
+      jq -r '.[] | select(.directAccessGrantsEnabled == true) | "\(.id)\t\(.clientId)"' |
+      while IFS=$(printf '\t') read -r cid cname; do
+        [ -n "$cid" ] || continue
+        # Read, change the one field, write back: a read masks the secret as
+        # `**********` and writing that back would leave the app holding a
+        # secret Keycloak no longer has, and the registration access token is
+        # minted per read.
+        api "$kc/admin/realms/$realm/clients/$cid" |
+          jq 'del(.secret, .registrationAccessToken) | .directAccessGrantsEnabled = false' |
+          api -X PUT --data @- "$kc/admin/realms/$realm/clients/$cid" >/dev/null
+        echo "client $cname: password grant (direct access grants) turned off"
+      done
+
     # --- PKCE on the admin console's client
     # Without it an authorization code that leaks (a referrer, a proxy log, a
     # shared machine's history) can be redeemed by whoever has it and the
@@ -274,12 +595,6 @@ data:
       if [ "$(printf '%s' "$rep" | jq -r '.attributes["pkce.code.challenge.method"] // empty')" = S256 ]; then
         echo "client admin: PKCE S256 required"
       else
-        # The client goes back exactly as it was read, with the one attribute
-        # added, so nothing depends on whether Keycloak merges the
-        # representation or replaces it. Two fields are dropped: a read masks
-        # the secret as `**********` and writing that back would leave the
-        # console holding a secret Keycloak no longer has, and the
-        # registration access token is minted per read.
         printf '%s' "$rep" |
           jq 'del(.secret, .registrationAccessToken) |
               .attributes = ((.attributes // {}) + {"pkce.code.challenge.method": "S256"})' |
@@ -288,40 +603,56 @@ data:
       fi
     fi
 
-    # --- is the owner's account ready to sign in? (read-only)
+    # --- can the owner sign in? and does he have a passkey yet?
     # The admin console and the timer admit one person: the user whose
-    # verified email is OWNER_EMAIL. Registration is off and Google admits
-    # existing users only, so that user is made by hand in the admin console,
-    # and the Job cannot make it. What it can do is say what is missing.
-    # Nothing here changes the user: GET only, and only the *types* of the
-    # credentials are read, never a value or a hash.
+    # verified email is OWNER_EMAIL. Only the *types* of the credentials are
+    # read, never a value or a hash.
+    users="$kc/admin/realms/$realm/users"
     owner_id=
     if [ -z "${OWNER_EMAIL:-}" ]; then
       echo "owner readiness: OWNER_EMAIL is empty (cluster-vars POMODORO_OWNER_EMAIL): not checked"
     else
-      users="$kc/admin/realms/$realm/users"
-      owner=$(api "$users?exact=true&email=$(jq -rn --arg e "$OWNER_EMAIL" '$e|@uri')" | jq -c '.[0] // empty')
+      owner=$(api "$users?exact=true&email=$(uri "$OWNER_EMAIL")" | jq -c '.[0] // empty')
       if [ -z "$owner" ]; then
         echo "owner readiness: NOT ready, realm $realm has no user with email $OWNER_EMAIL"
-        echo "owner readiness: in the Keycloak admin console, realm $realm: Users > Add user, email $OWNER_EMAIL, Email verified on, then Credentials > Set password with Temporary off"
+        echo "owner readiness: in the Keycloak admin console, realm $realm: Users > Add user, email $OWNER_EMAIL, Email verified on. No password: the owner signs in with Google and then registers a passkey."
       else
         owner_id=$(printf '%s' "$owner" | jq -r .id)
-        # Types only ("password", "otp"): no value and no hash is fetched.
         creds=$(api "$users/$owner_id/credentials" |
           jq -r 'if length == 0 then "none" else ([.[].type] | sort | join(",")) end')
+        fed=$(api "$users/$owner_id/federated-identity" |
+          jq -r 'if length == 0 then "none" else ([.[].identityProvider] | sort | join(",")) end')
         actions=$(printf '%s' "$owner" | jq -r '(.requiredActions // []) | join(",")')
-        printf '%s' "$owner" | jq -r --arg c "$creds" --arg a "${actions:-none}" \
-          '"owner readiness: \(.email) is user \(.username): enabled=\(.enabled) email_verified=\(.emailVerified) credentials=\($c) required_actions=\($a)"'
+        printf '%s' "$owner" | jq -r --arg c "$creds" --arg f "$fed" --arg a "${actions:-none}" \
+          '"owner readiness: \(.email) is user \(.username): enabled=\(.enabled) email_verified=\(.emailVerified) credentials=\($c) federated=\($f) required_actions=\($a)"'
         missing=
         [ "$(printf '%s' "$owner" | jq -r .enabled)" = true ] || missing="$missing; turn Enabled on"
+        # The admin console matches on the verified email, and Google's
+        # first-login flow links on email too.
         [ "$(printf '%s' "$owner" | jq -r .emailVerified)" = true ] || missing="$missing; turn Email verified on"
-        case ",$creds," in *,password,*) ;; *) missing="$missing; Credentials > Set password with Temporary off" ;; esac
-        [ -z "$actions" ] || missing="$missing; clear the required actions ($actions)"
-        if [ -z "$missing" ]; then
-          echo "owner readiness: ready, the owner can sign in with their Keycloak password"
-        else
-          echo "owner readiness: NOT ready, in the admin console realm $realm, user $(printf '%s' "$owner" | jq -r .username)${missing}"
-        fi
+        case ",$creds," in
+          *,webauthn-passwordless,*)
+            [ -z "$missing" ] && echo "owner readiness: ready, the owner signs in with a passkey"
+            ;;
+          *)
+            # No passkey yet: the required action makes the first Google
+            # sign-in ask for one. A user who already has a passkey is left
+            # alone, action or no action.
+            if printf '%s' "$owner" | jq -e '(.requiredActions // []) |
+                 any(. == "webauthn-register-passwordless")' >/dev/null; then
+              echo "owner readiness: no passkey yet; webauthn-register-passwordless is already pending"
+            else
+              # A minimal body: Keycloak applies the fields a user update
+              # names and leaves the rest alone.
+              printf '%s' "$owner" |
+                jq '{requiredActions: ((.requiredActions // []) + ["webauthn-register-passwordless"])}' |
+                api -X PUT --data @- "$users/$owner_id" >/dev/null
+              echo "owner readiness: no passkey yet; required action webauthn-register-passwordless added, so the first Google sign-in asks for one"
+            fi
+            [ -z "$missing" ] && echo "owner readiness: ready to bootstrap, sign in with Google and register a passkey when asked"
+            ;;
+        esac
+        [ -z "$missing" ] || echo "owner readiness: NOT ready, in the admin console realm $realm, user $(printf '%s' "$owner" | jq -r .username)${missing}"
       fi
     fi
 
@@ -350,28 +681,100 @@ data:
     fi
 
     # --- Google
-    if ! kubectl get secret google-oauth >/dev/null 2>&1; then
-      echo "no Secret google-oauth: Google sign-in not configured (just google-oauth)"
-      exit 0
-    fi
-    kubectl get secret google-oauth -o jsonpath='{.data.client-id}' | base64 -d > /tmp/gid
-    kubectl get secret google-oauth -o jsonpath='{.data.client-secret}' | base64 -d > /tmp/gsecret
-    [ -s /tmp/gid ] && [ -s /tmp/gsecret ] || { echo "Secret google-oauth has no client-id or client-secret" >&2; exit 1; }
-    # The body goes in on stdin: the secret never appears in argv.
-    body=$(jq -n --rawfile id /tmp/gid --rawfile s /tmp/gsecret '{
-      alias: "google", providerId: "google", enabled: true, trustEmail: false,
-      firstBrokerLoginFlowAlias: "broker-existing-users-only",
-      config: {clientId: ($id | rtrimstr("\n")), clientSecret: ($s | rtrimstr("\n")), syncMode: "IMPORT"}}')
-    rm -f /tmp/gid /tmp/gsecret
-    # Keycloak masks the stored secret on read, so there is nothing to compare:
-    # always push the current values (a rotated secret is applied).
-    if [ "$(code "$kc/admin/realms/$realm/identity-provider/instances/google")" = 200 ]; then
-      printf '%s' "$body" | api -X PUT --data @- "$kc/admin/realms/$realm/identity-provider/instances/google" >/dev/null
-      echo "Google identity provider updated"
+    if kubectl get secret google-oauth >/dev/null 2>&1; then
+      # The files go even if something below fails: /tmp is this pod's
+      # memory-backed emptyDir, and restartPolicy OnFailure reuses it.
+      trap 'rm -f /tmp/gid /tmp/gsecret' EXIT
+      kubectl get secret google-oauth -o jsonpath='{.data.client-id}' | base64 -d > /tmp/gid
+      kubectl get secret google-oauth -o jsonpath='{.data.client-secret}' | base64 -d > /tmp/gsecret
+      [ -s /tmp/gid ] && [ -s /tmp/gsecret ] || { echo "Secret google-oauth has no client-id or client-secret" >&2; exit 1; }
+      # The body goes in on stdin: the secret never appears in argv.
+      # trustEmail is on for google alone, because Google verifies the
+      # addresses it asserts and this realm's accounts ARE Google addresses.
+      # What it changes: "Automatically set existing user" will link an
+      # email-matched account on Google's word alone, and the local
+      # `emailVerified` is set from the provider. It is not needed to make the
+      # bootstrap work -- Google sends `email_verified: true` for a normal
+      # account, which satisfies the link on its own (tested) -- so the one
+      # case it actually covers is a Google account whose address Google says
+      # is NOT verified. That is the trade: turning it off keeps Google's own
+      # `email_verified` as a check, at the cost of refusing such an account.
+      body=$(jq -n --rawfile id /tmp/gid --rawfile s /tmp/gsecret --arg f "$ffa" '{
+        alias: "google", providerId: "google", enabled: true, trustEmail: true,
+        firstBrokerLoginFlowAlias: $f,
+        config: {clientId: ($id | rtrimstr("\n")), clientSecret: ($s | rtrimstr("\n")), syncMode: "IMPORT"}}')
+      rm -f /tmp/gid /tmp/gsecret
+      # Keycloak masks the stored secret on read, so there is nothing to compare:
+      # always push the current values (a rotated secret is applied).
+      if [ "$(code "$kc/admin/realms/$realm/identity-provider/instances/google")" = 200 ]; then
+        printf '%s' "$body" | api -X PUT --data @- "$kc/admin/realms/$realm/identity-provider/instances/google" >/dev/null
+        echo "Google identity provider updated (first login: $ffa, trustEmail on)"
+      else
+        printf '%s' "$body" | api -X POST --data @- "$kc/admin/realms/$realm/identity-provider/instances" >/dev/null
+        echo "Google identity provider created (first login: $ffa, trustEmail on)"
+      fi
     else
-      printf '%s' "$body" | api -X POST --data @- "$kc/admin/realms/$realm/identity-provider/instances" >/dev/null
-      echo "Google identity provider created"
+      echo "no Secret google-oauth: Google sign-in not configured (just google-oauth)"
+      echo "WARNING: nobody can sign in to realm $realm until either Google is configured or a user has a passkey"
     fi
+
+    # --- the old first-login flow
+    # broker-existing-users-only asked for the local password, which is the
+    # one thing this realm cannot do any more. It goes once no identity
+    # provider points at it, which is why this is last: google is moved to
+    # the new flow just above.
+    old_ffa=broker-existing-users-only
+    old_id=$(api "$flows" | jq -r --arg a "$old_ffa" '.[] | select(.alias==$a) | .id')
+    if [ -n "$old_id" ]; then
+      if [ -z "$(api "$kc/admin/realms/$realm/identity-provider/instances" |
+                 jq -r --arg a "$old_ffa" '.[] | select(.firstBrokerLoginFlowAlias==$a) | .alias')" ]; then
+        api -X DELETE "$flows/$old_id" >/dev/null
+        echo "deleted the unused authentication flow $old_ffa (it asked for a password)"
+      else
+        echo "authentication flow $old_ffa is still referenced by an identity provider: left in place"
+      fi
+    fi
+
+    # --- passwords, removed from everyone who has another way in
+    # A password that still exists is still a way in, whether or not a form
+    # asks for one today: the admin console, or a flow someone adds later.
+    # A user with a passkey, or with a federated identity at an identity
+    # provider that is actually there and enabled, has another way in, so the
+    # password goes. A user with neither keeps what they have, because taking
+    # it would leave them with nothing.
+    # This runs last, after the identity providers have been configured
+    # above, so that "has a federated identity" is checked against the
+    # providers as they now are: a link to a provider that has been deleted or
+    # disabled is not a way in, and a password must not be removed on the
+    # strength of one.
+    live_idps=$(api "$kc/admin/realms/$realm/identity-provider/instances" |
+      jq -c '[.[] | select(.enabled == true) | .alias]')
+    echo "password sweep: identity providers that count as a way in: $(printf '%s' "$live_idps" | jq -r 'if length == 0 then "none" else join(" ") end')"
+    first=0
+    while :; do
+      batch=$(api "$users?first=$first&max=100&briefRepresentation=true")
+      n=$(printf '%s' "$batch" | jq 'length')
+      [ "$n" -gt 0 ] || break
+      printf '%s' "$batch" | jq -r '.[] | "\(.id)\t\(.username)"' |
+        while IFS=$(printf '\t') read -r uid uname; do
+          [ -n "$uid" ] || continue
+          creds=$(api "$users/$uid/credentials")
+          pw=$(printf '%s' "$creds" | jq -r '.[] | select(.type=="password") | .id')
+          [ -n "$pw" ] || continue
+          has_passkey=$(printf '%s' "$creds" | jq -r 'any(.[]; .type=="webauthn-passwordless")')
+          has_fed=$(api "$users/$uid/federated-identity" |
+            jq -r --argjson l "$live_idps" 'any(.[]; .identityProvider | IN($l[]))')
+          if [ "$has_passkey" = true ] || [ "$has_fed" = true ]; then
+            printf '%s\n' "$pw" | while read -r id; do
+              api -X DELETE "$users/$uid/credentials/$id" >/dev/null
+            done
+            echo "user $uname: password removed"
+          else
+            echo "user $uname: has a password and no passkey or usable federated identity, so it is kept (removing it would leave no way in)"
+          fi
+        done
+      first=$((first + n))
+    done
 ---
 apiVersion: batch/v1
 kind: Job
@@ -387,7 +790,7 @@ spec:
       annotations:
         # The script is a ConfigMap, which Flux doesn't see in the Job's spec:
         # bump this with every change to it, so the Job is replaced and runs.
-        homelab/script-run: "4"
+        homelab/script-run: "5"
     spec:
       serviceAccountName: keycloak-config
       restartPolicy: OnFailure

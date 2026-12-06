@@ -76,7 +76,7 @@ through cert-manager, and Traefik routes by host. Manifests are in
 | --- | --- | --- | --- |
 | (apex) | static site | none | `site.yaml` |
 | (apex) `/rust` | EmitRust transpiler frontend, on a VM outside the cluster (hand-set endpoint) | none | `rust.yaml`, routed by `site.yaml` |
-| `auth` | Keycloak, realm `vishnefske` | the identity provider for the rest | `keycloak.yaml` |
+| `auth` | Keycloak, realm `vishnefske` | the identity provider for the rest; passwordless (a passkey, or Google) | `keycloak.yaml` |
 | `git` | Gerrit | Keycloak (OAuth) | `gerrit.yaml` |
 | `git2` | Gitea | Keycloak (OIDC) | `gitea.yaml` |
 | `timer` | Pomodoro timer | Keycloak (client `pomodoro`), owner only; anyone can watch | `pomodoro.yaml` |
@@ -138,6 +138,21 @@ the `admin-secrets` Job's image pinned by digest; and, with `admin-tpm/`,
   optional and only used with `admin-tpm/` enabled.
 
 Every Secret, its keys and the Keycloak clients to create are listed in
+[`apps/vishnefske/SECRETS.md`](apps/vishnefske/SECRETS.md).
+
+## Signing in
+
+The `vishnefske` realm is passwordless: there is no password form anywhere in
+it. A **passkey** (WebAuthn passwordless, so Face ID or Touch ID or a security
+key) is the login, and **Google** is the backup and the way in for a first
+sign-in. A new user is created in the admin console with a verified email and
+no password; they sign in with Google once, which links the Google account to
+that user by email, and register a passkey when asked. A Google account that
+matches no existing user is refused rather than creating one.
+
+The **master** realm is left alone and keeps its bootstrap admin password,
+which is the way back in if every passkey is lost. The details, the bootstrap
+steps and the break-glass note are in
 [`apps/vishnefske/SECRETS.md`](apps/vishnefske/SECRETS.md).
 
 ## Placement
