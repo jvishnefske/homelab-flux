@@ -37,20 +37,38 @@ jobs:
       - run: scripts/validate.sh
 
   # The mesh router's provisioning script, run offline against SoftHSM2
-  # instead of the Wyse's TPM (apps/vishnefske/mesh/provision-test.sh). It
-  # needs OpenSSL 3's pkcs11-provider, which Ubuntu 24.04 does not package,
-  # so it runs in Debian trixie -- pinned by digest, like every other image
-  # this repo names.
+  # instead of the Wyse's TPM (apps/vishnefske/mesh/provision-test.sh).
+  #
+  # The tools come from a pinned nixpkgs rather than from apt, for one
+  # reason: the script talks to OpenSSL 3's pkcs11-provider, and the version
+  # matters. Ubuntu 24.04 does not package it at all; Debian trixie's is old
+  # enough that `openssl req` with a token key segfaults before writing the
+  # request, whichever way the PIN is passed. The `vishnefske/mesh-pki` image
+  # the Job actually runs is Nix-built, so pinning the same nixpkgs gives
+  # this check the same openssl 3.6.5, pkcs11-provider 1.2.0 and softhsm
+  # 2.7.0 that are in it. Bump the rev deliberately, and rerun this job.
   mesh-provision:
     name: mesh-provision
     runs-on: ubuntu-24.04
-    container:
-      image: docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    env:
+      NIXPKGS: github:NixOS/nixpkgs/64ac961a07ffd23b52f06ae9f6e6fc84dad7906e # nixos-26.05
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install tools
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: provision-test.sh against SoftHSM2
         run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            openssl softhsm2 opensc pkcs11-provider ca-certificates
-      - run: apps/vishnefske/mesh/provision-test.sh
+          nix shell "$NIXPKGS#openssl" "$NIXPKGS#softhsm" "$NIXPKGS#opensc" \
+                    "$NIXPKGS#pkcs11-provider" --command bash -c '
+            set -eu
+            # The script finds these by a list of distribution paths that a
+            # Nix store has none of, so name them.
+            SOFTHSM2_LIB=$(dirname "$(readlink -f "$(command -v softhsm2-util)")")/../lib/softhsm/libsofthsm2.so
+            PKCS11_PROVIDER_SO=$(dirname "$(readlink -f "$(command -v pkcs11-tool)")")/../lib/ossl-modules/pkcs11.so
+            if [ ! -e "$PKCS11_PROVIDER_SO" ]; then
+              PKCS11_PROVIDER_SO=$(find /nix/store -maxdepth 4 \
+                -path "*pkcs11-provider*/lib/ossl-modules/pkcs11.so" -print -quit)
+            fi
+            export SOFTHSM2_LIB PKCS11_PROVIDER_SO
+            openssl version
+            apps/vishnefske/mesh/provision-test.sh
+          '
