@@ -235,15 +235,35 @@ data:
     # ---- 5. the request, signed by the request's own key ------------------
     # The private half never moves: this is the proof the token holds it.
     #
-    # The exit status is deliberately ignored. Measured: openssl writes a
-    # complete, valid CSR and then crashes in OPENSSL_cleanup tearing the
-    # PKCS#11 session down (inside the module, not the provider). The real
-    # gate is the verify on the next line, which is the thing we care about
-    # anyway.
-    key_uri="pkcs11:token=$token;object=$label;type=private?pin-source=file:$w/pin"
-    openssl req -new -key "$key_uri" -sha256 -subj "/O=$org/CN=$router_cn" \
-      -out "$w/router.csr" || true
-    [ -s "$w/router.csr" ] || die "no certification request for $key_uri"
+    # Every exit status here is deliberately ignored. Measured: openssl
+    # writes a complete, valid CSR and then crashes in OPENSSL_cleanup
+    # tearing the PKCS#11 session down, inside the module rather than the
+    # provider. The real gate is the verify at the end.
+    #
+    # Two ways to tell the provider the PIN, tried in this order:
+    #   pin-source in the URI       -- what haproxy itself uses, and what
+    #                                  pkcs11-provider 1.2 wants
+    #   pkcs11-module-token-pin     -- a config entry, for older builds that
+    #                                  do not parse the URI's query and so
+    #                                  report "Could not find private key"
+    # Both were measured working against the same token; which one is needed
+    # is a pkcs11-provider version question, not a design choice.
+    req_for_key() { # req_for_key <uri> [extra OPENSSL_CONF]
+      [ -z "${2:-}" ] || export OPENSSL_CONF=$2
+      openssl req -new -key "$1" -sha256 -subj "/O=$org/CN=$router_cn" \
+        -out "$w/router.csr" >/dev/null 2>&1 || true
+      [ -s "$w/router.csr" ]
+    }
+    base_conf=${OPENSSL_CONF:-}
+    if ! req_for_key "pkcs11:token=$token;object=$label;type=private?pin-source=file:$w/pin"; then
+      say "the provider did not take pin-source in the URI; naming the PIN file in the config instead"
+      [ -r "$base_conf" ] || die "no readable OPENSSL_CONF to extend (OPENSSL_CONF=${base_conf:-unset})"
+      { cat "$base_conf"
+        printf '\n[pkcs11_sect]\npkcs11-module-token-pin = file:%s\n' "$w/pin"; } > "$w/openssl.cnf"
+      req_for_key "pkcs11:token=$token;object=$label;type=private" "$w/openssl.cnf" \
+        || die "no certification request for the key '$label' in token '$token'"
+    fi
+    OPENSSL_CONF=$base_conf
     openssl req -in "$w/router.csr" -noout -verify >/dev/null \
       || die "the request for the token key does not verify"
 
