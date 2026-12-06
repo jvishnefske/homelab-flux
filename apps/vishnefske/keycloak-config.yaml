@@ -161,6 +161,36 @@
 #                  server-side logins whose libraries don't all send a
 #                  challenge (Gerrit's OAuth plugin, Gitea's goth), so
 #                  requiring it there would lock them out.
+#   offline       `mwctl auth login --offline` for the one client that needs
+#                  a sign-in that outlives the browser session: a Keycloak
+#                  OFFLINE session, capped at 30 DAYS and not a day more.
+#                  `offlineSessionIdleTimeout` 2592000 and, the part that
+#                  makes it a cap rather than a renewable lease,
+#                  `offlineSessionMaxLifespanEnabled` true with
+#                  `offlineSessionMaxLifespan` 2592000: Keycloak's default
+#                  leaves the maximum off, which means an offline token
+#                  refreshed once a month never expires at all. With it on,
+#                  30 days after the sign-in the token is dead however often
+#                  it was used, and the operator signs in again.
+#                  `offline_access` is an OPTIONAL client scope of client
+#                  `mwctl` alone, so only a login that names the scope gets
+#                  one and the plain `mwctl auth login` keeps today's short
+#                  session. "Alone" is enforced and not assumed: a realm
+#                  import seeds the realm's default-optional-client-scopes
+#                  with `offline_access`, which had already given client
+#                  `admin` the option and would have given it to every client
+#                  made later, so the realm default is removed and so is the
+#                  scope from every client that is not `mwctl`. The realm role
+#                  `offline_access` is what Keycloak actually checks before it
+#                  mints an offline token (without it the token endpoint says
+#                  only "Offline tokens not allowed for the user or client"),
+#                  so it is converged into the `default-roles-vishnefske`
+#                  composite -- which reaches the users who already hold it,
+#                  not only new ones -- and checked on the owner. The access
+#                  tokens an offline session mints are ordinary short-lived
+#                  ones, so admin's `/api/enroll` introspection is unaffected
+#                  (tested: active, client mwctl, audience admin, the owner's
+#                  verified email).
 #   express-admins the owner in the group equus-express's /admin needs
 #                  (express.yaml's policy, through client express's `groups`
 #                  claim). express-secrets makes the group and the membership,
@@ -749,6 +779,154 @@ data:
       echo "express-admins: the owner is now a member"
     fi
 
+    # --- offline sessions for mwctl, capped at 30 days
+    # `mwctl auth login --offline` asks for the scope `offline_access` and
+    # gets back a refresh token that outlives the browser session it was
+    # approved in. That is the point: the operator approves the device login
+    # with a passkey on a phone, and the machine running mwctl is often a
+    # terminal over SSH that has to keep enrolling boards for weeks. The
+    # realm's ordinary SSO idle timeout is 30 minutes, which an offline
+    # session is exempt from, so the two lifespans below are the only thing
+    # bounding it -- and Keycloak leaves the maximum OFF by default, which
+    # means an offline token refreshed once a month never expires. Both are
+    # set, so this is a hard 30-day cap and not a renewable lease:
+    #   offlineSessionIdleTimeout 2592000      30 days unused and it is gone
+    #   offlineSessionMaxLifespanEnabled true  the cap applies at all
+    #   offlineSessionMaxLifespan 2592000      30 days from the sign-in,
+    #                                          however often it was refreshed
+    # The access tokens an offline session mints are ordinary ones (the realm
+    # token lifespan, minutes; mwctl clamps any expiry to a day anyway), so
+    # admin's /api/enroll introspection -- active, client mwctl, audience
+    # admin, the owner's verified email -- sees exactly what it sees today.
+    want_offline=$(jq -n '{
+      offlineSessionIdleTimeout: 2592000,
+      offlineSessionMaxLifespanEnabled: true,
+      offlineSessionMaxLifespan: 2592000}')
+    have_offline=$(api "$kc/admin/realms/$realm" |
+      jq --argjson w "$want_offline" '[to_entries[] | select(.key | IN($w | keys[]))] | from_entries')
+    if [ "$(printf '%s' "$have_offline" | jq -cS .)" != "$(printf '%s' "$want_offline" | jq -cS .)" ]; then
+      printf '%s' "$want_offline" | api -X PUT --data @- "$kc/admin/realms/$realm" >/dev/null
+      echo "offline sessions: 30 days idle, and a 30-day maximum lifespan that is a hard cap"
+    fi
+
+    # The realm role Keycloak checks before it mints an offline token: without
+    # it the token endpoint answers 400 not_allowed, "Offline tokens not
+    # allowed for the user or client", and says no more (measured). Unlike
+    # `email` and `profile`, this one usually exists already: Keycloak 26.8.2
+    # creates the offline_access role, the offline_access client scope and the
+    # role's membership of default-roles-<realm> on EVERY realm import,
+    # whatever `clientScopes` the imported JSON lists (measured across five
+    # import shapes). So the three blocks below are guards that normally print
+    # nothing; they are here because a realm that lacks any of the three fails
+    # at the token endpoint with that one sentence and nothing to go on.
+    roles="$kc/admin/realms/$realm/roles"
+    if ! api "$roles/offline_access" >/dev/null 2>&1; then
+      # The description is Keycloak's own message key, split after the "${"
+      # so that shellcheck does not read it as a shell expansion.
+      jq -n '{name: "offline_access", description: ("${" + "role_offline-access}")}' |
+        api -X POST --data @- "$roles" >/dev/null
+      echo "created realm role offline_access"
+    fi
+    offline_role=$(api "$roles/offline_access" | jq -c '{id, name}')
+
+    # And the client scope, byte for byte as Keycloak makes it (diffed against
+    # a stock 26.8.2 realm's own: same two attributes, no protocol mapper).
+    # What makes it work is the scope mapping to the realm role above, because
+    # the role has to reach the token's scope for Keycloak to read the request
+    # as a request for an offline session.
+    if [ -z "$(scope_id offline_access)" ]; then
+      jq -n '{name: "offline_access",
+              description: "OpenID Connect built-in scope: offline_access",
+              protocol: "openid-connect",
+              attributes: {"consent.screen.text": "${offlineAccessScopeConsentText}",
+                           "display.on.consent.screen": "true"}}' |
+        api -X POST --data @- "$scopes" >/dev/null
+      echo "created client scope offline_access"
+    fi
+    offline_scope=$(scope_id offline_access)
+    if ! api "$scopes/$offline_scope/scope-mappings/realm" |
+         jq -e 'any(.[]; .name=="offline_access")' >/dev/null; then
+      api -X POST --data "[$offline_role]" "$scopes/$offline_scope/scope-mappings/realm" >/dev/null
+      echo "client scope offline_access: mapped to the realm role offline_access"
+    fi
+
+    # OPTIONAL on mwctl, which is what makes `--offline` a choice: an optional
+    # scope is granted only to a login that names it, so the plain
+    # `mwctl auth login` keeps the short session it has today. A default scope
+    # would hand every sign-in an offline token, which is the opposite.
+    mwctl_id=$(client_uuid mwctl)
+    if [ -z "$mwctl_id" ]; then
+      echo "no client mwctl in realm $realm: offline sessions are not set up for it"
+    else
+      client="$kc/admin/realms/$realm/clients/$mwctl_id"
+      if api "$client/default-client-scopes" | jq -e 'any(.[]; .name=="offline_access")' >/dev/null; then
+        api -X DELETE "$client/default-client-scopes/$offline_scope" >/dev/null
+        echo "client mwctl: offline_access is no longer a default scope (it has to be asked for)"
+      fi
+      if api "$client/optional-client-scopes" | jq -e 'any(.[]; .name=="offline_access")' >/dev/null; then
+        echo "client mwctl: offline_access is an optional scope (only mwctl auth login --offline asks for it)"
+      else
+        api -X PUT "$client/optional-client-scopes/$offline_scope" >/dev/null
+        echo "client mwctl: offline_access added as an optional scope (only mwctl auth login --offline asks for it)"
+      fi
+    fi
+
+    # And nothing else, which has to be done rather than assumed. A realm
+    # import seeds the realm's default-optional-client-scopes with
+    # offline_access, so on this realm client `admin` already had it as an
+    # optional scope and every client made later would inherit it (measured on
+    # 26.8.2: a client created in an imported realm comes up with
+    # optional=[offline_access]). `admin` is the console's browser code flow
+    # with PKCE, so that is an authorization code away from a 30-day bearer
+    # token for a session that is meant to end when the tab closes. The realm
+    # default goes first, so new clients stop inheriting it.
+    default_optional="$kc/admin/realms/$realm/default-optional-client-scopes"
+    if api "$default_optional" | jq -e 'any(.[]; .name=="offline_access")' >/dev/null; then
+      api -X DELETE "$default_optional/$offline_scope" >/dev/null
+      echo "realm $realm: offline_access removed from the optional scopes new clients are made with"
+    fi
+    # Then every client that is not mwctl. This removes rather than reports:
+    # nothing in this realm asks for the scope (express and grafana ask for
+    # `openid profile email`, the console for the same, gerrit's and gitea's
+    # OAuth plugins for their own standard sets), so there is no login to
+    # break -- and what is being removed is Keycloak's import default, not a
+    # decision anyone made here. A client that did ask would get
+    # invalid_scope, which is the loud failure rather than the quiet one.
+    api "$kc/admin/realms/$realm/clients" |
+      jq -r '.[] | select(.clientId != "mwctl") | "\(.id)\t\(.clientId)"' |
+      while IFS=$(printf '\t') read -r cid cname; do
+        [ -n "$cid" ] || continue
+        for l in default optional; do
+          if api "$kc/admin/realms/$realm/clients/$cid/$l-client-scopes" |
+             jq -e 'any(.[]; .name=="offline_access")' >/dev/null; then
+            api -X DELETE "$kc/admin/realms/$realm/clients/$cid/$l-client-scopes/$offline_scope" >/dev/null
+            echo "client $cname: offline_access removed from its $l scopes; only mwctl may ask for an offline session"
+          fi
+        done
+      done
+
+    # The role, on the owner. Every user normally holds it through the
+    # composite role default-roles-<realm>, which the import creates with
+    # offline_access already in it; adding a child to a composite reaches the
+    # users who already hold the composite, not only new ones.
+    default_roles="default-roles-$realm"
+    if ! api "$roles/$(uri "$default_roles")" >/dev/null 2>&1; then
+      echo "realm $realm has no composite role $default_roles: the owner's offline_access is set directly"
+    elif ! api "$roles/$(uri "$default_roles")/composites" |
+           jq -e 'any(.[]; .name=="offline_access")' >/dev/null; then
+      api -X POST --data "[$offline_role]" "$roles/$(uri "$default_roles")/composites" >/dev/null
+      echo "realm role $default_roles: offline_access added, so every user in the realm has it"
+    fi
+    if [ -z "$owner_id" ]; then
+      echo "offline sessions: no owner user to check (see owner readiness above)"
+    elif api "$users/$owner_id/role-mappings/realm/composite" |
+         jq -e 'any(.[]; .name=="offline_access")' >/dev/null; then
+      echo "offline sessions: the owner has the realm role offline_access"
+    else
+      api -X POST --data "[$offline_role]" "$users/$owner_id/role-mappings/realm" >/dev/null
+      echo "offline sessions: the owner was granted the realm role offline_access directly"
+    fi
+
     # --- Google
     if kubectl get secret google-oauth >/dev/null 2>&1; then
       # The files go even if something below fails: /tmp is this pod's
@@ -857,7 +1035,7 @@ spec:
       annotations:
         # The script is a ConfigMap, which Flux doesn't see in the Job's spec:
         # bump this with every change to it, so the Job is replaced and runs.
-        homelab/script-run: "6"
+        homelab/script-run: "7"
     spec:
       serviceAccountName: keycloak-config
       restartPolicy: OnFailure
