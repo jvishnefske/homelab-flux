@@ -3,3 +3,4 @@ kind: Kustomization
 resources:
   - cluster-issuer.yaml
   - coredns-custom.yaml
+  - traefik-tls.yaml
