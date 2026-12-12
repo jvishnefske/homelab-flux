@@ -6,6 +6,7 @@ resources:
   - site.yaml
   - rust.yaml
   - pomodoro.yaml
+  - aluda.yaml
   - postgres.yaml
   - keycloak.yaml
   - gitea.yaml
@@ -49,3 +50,6 @@ images:
 # git rev), preloaded by the same NixOS config.
   - { name: localhost/mw/zenohd, newTag: "1892b89" }
   - { name: localhost/mw/mw-updates, newTag: "1892b89" }
+# Built in the aluda repo (image-aluda-app; tag = its git rev), preloaded
+# on both nodes by the same NixOS config.
+  - { name: localhost/aluda/aluda-app, newTag: "438881f" }
