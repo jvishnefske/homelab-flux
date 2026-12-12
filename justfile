@@ -13,6 +13,12 @@ express-secrets:
     {{kubectl}} delete job express-secrets --ignore-not-found
     flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
 
+# Rerun the Job that makes fbot-stream's Secret and Keycloak client (only what
+# is missing; apps/vishnefske/fbot-stream-secrets.yaml).
+fbot-stream-secrets:
+    {{kubectl}} delete job fbot-stream-secrets --ignore-not-found
+    flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
+
 # (The passwordless browser flow, the passkey policy, registration off, and
 # the Google identity provider if Secret google-oauth exists;
 # apps/vishnefske/keycloak-config.yaml.)

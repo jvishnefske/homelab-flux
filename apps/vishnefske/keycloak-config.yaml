@@ -621,7 +621,7 @@ data:
     # Clients are made by the admin-secrets and express-secrets Jobs or by the
     # realm import, never here; one this realm does not have is skipped.
     # express's `groups` claim needs no scope: its mapper is on the client.
-    for c in admin mwctl express gerrit gitea pomodoro grafana; do
+    for c in admin mwctl express gerrit gitea pomodoro grafana fbot-stream; do
       cid=$(client_uuid "$c")
       if [ -z "$cid" ]; then
         echo "no client $c in realm $realm: its scopes are not set"
