@@ -1,0 +1,102 @@
+# aluda: the model editor and simulator (egui/wasm), a static bundle behind
+# https://aluda.${SITE_HOST}. Everything it does happens in the browser:
+# editing a model, simulating it, generating a payload and, in Chrome or
+# Edge, signing and uploading it to a board on a USB cable (Web Serial).
+# The pod serves files and holds no state, no Secret and no credentials.
+#
+# No login, like the static site and /rust: there is nothing here to
+# protect. What reaches a device is gated where it happens: Web Serial
+# needs the board on the operator's desk and a browser prompt, a board
+# only runs a payload signed by the key it has pinned, and the mesh
+# endpoint (mw-wsgw), once this site runs one, checks a Keycloak bearer
+# itself.
+#
+# The image is site-agnostic and takes its addresses from the environment
+# (its nix/serve.sh): it writes the page's config.json and the
+# Content-Security-Policy from the same values, so the page can connect to
+# its own origin, to what is named here and to nothing else.
+#   ALUDA_OIDC_ISSUER  the realm the page's device-grant sign-in goes to
+#                      (the one `mwctl auth login` uses)
+#   ALUDA_ENDPOINT     the mesh endpoint; unset, because this site does
+#                      not run mw-wsgw yet. Set it here when it does.
+# A browser sign-in also needs https://aluda.${SITE_HOST} as a web origin
+# of the Keycloak client `mwctl` (keycloak-config); until then the Issuer
+# field is prefilled and the provider's CORS refusal is what "Sign in"
+# reports. Editing, simulation and Web Serial need neither.
+#
+# The image is Nix-built in the aluda repo (image-aluda-app; tag = its git
+# rev) and preloaded on both nodes by the NixOS config, like the
+# middleware images.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aluda
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: aluda }
+  template:
+    metadata:
+      labels: { app: aluda }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: aluda
+          image: localhost/aluda/aluda-app:set-in-kustomization
+          imagePullPolicy: Never
+          env:
+            - { name: ALUDA_OIDC_ISSUER, value: "https://auth.${SITE_HOST}/realms/vishnefske" }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+          volumeMounts:
+            # What the entry point writes at start: the server's settings
+            # and the web root (config.json beside a copy of the page,
+            # about 20 MB). The rest of the filesystem is read-only.
+            - { name: run, mountPath: /run/aluda }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+      volumes:
+        - name: run
+          emptyDir: { sizeLimit: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aluda
+spec:
+  selector: { app: aluda }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: aluda
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: ["aluda.${SITE_HOST}"]
+      secretName: aluda-tls
+  rules:
+    - host: "aluda.${SITE_HOST}"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: aluda, port: { name: http } } }

@@ -79,6 +79,7 @@ through cert-manager, and Traefik routes by host. Manifests are in
 | `auth` | Keycloak, realm `vishnefske` | the identity provider for the rest; passwordless (a passkey, or Google) | `keycloak.yaml` |
 | `git` | Gerrit | Keycloak (OAuth) | `gerrit.yaml` |
 | `git2` | Gitea | Keycloak (OIDC) | `gitea.yaml` |
+| `aluda` | aluda model editor and simulator: a static egui/wasm bundle, everything runs in the browser | none | `aluda.yaml` |
 | `timer` | Pomodoro timer | Keycloak (client `pomodoro`), owner only; anyone can watch | `pomodoro.yaml` |
 | `admin` | middleware admin console: NATS channels, mTLS certificate requests and board enrolment | Keycloak (client `admin`), owner only | `admin.yaml` |
 | `grafana` | Grafana, with the pub/sub dashboard (`grafana/pubsub.json`) | Keycloak (client `grafana`), owner only | `monitoring.yaml` |
@@ -119,7 +120,10 @@ manifests use `imagePullPolicy: Never` and there is no registry for them. The
 tag is that repo's git revision, set in one place:
 `apps/vishnefske/kustomization.yaml` (`images:`). `deploy-site.sh` in the
 NixOS repo bumps it after the images are on the nodes, in an automerge PR
-(branch `deploy-site/<tag>`) like any other change.
+(branch `deploy-site/<tag>`) like any other change. The middleware images
+(`localhost/mw/*`) and the aluda web app (`localhost/aluda/aluda-app`) are built
+the same way in their own repos, carry those repos' revisions and reach the
+nodes by the same route.
 
 Upstream images are pinned by tag (some also by digest) and pulled on first
 use (`imagePullPolicy: IfNotPresent`): Prometheus and Grafana from Docker Hub;
@@ -161,6 +165,6 @@ The router forwards 80/443 to the APU2. Traefik runs on both nodes with
 `externalTrafficPolicy: Local`, and the static site has a replica on each
 node behind an `internalTrafficPolicy: Local` Service, so the site keeps
 being served by the APU2 alone while the Wyse (control plane) is down.
-PostgreSQL, Keycloak, Gitea, Gerrit, NATS and the edge pub/sub are pinned to the Wyse (RAM). The admin console, Pomodoro, Prometheus and
+PostgreSQL, Keycloak, Gitea, Gerrit, NATS and the edge pub/sub are pinned to the Wyse (RAM). The admin console, Pomodoro, aluda, Prometheus and
 Grafana are not pinned. With `admin-tpm/` enabled, the admin console is
 pinned to the Wyse too, because the TPM is there.
