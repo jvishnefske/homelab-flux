@@ -173,7 +173,9 @@ def check_id_token(cfg: Config, claims: dict, nonce: str, now: float | None = No
         return "expired"
     if not hmac.compare_digest(str(claims.get("nonce", "")), nonce):
         return "wrong nonce"
-    if claims.get("email_verified") is False:
+    # Keycloak always sends the claim with the email scope; absent or anything but
+    # true is a refusal, so an owner-only gate never rests on an unchecked address.
+    if claims.get("email_verified") is not True:
         return "e-mail not verified"
     if str(claims.get("email", "")).strip().lower() != cfg.owner_email:
         return "not the owner"

@@ -65,6 +65,7 @@ class FakeKeycloak(BaseHTTPRequestHandler):
                 "exp": time.time() + 300,
                 "nonce": grant["nonce"],
                 "email": grant["email"],
+                "email_verified": True,  # what Keycloak sends for a verified address
                 **grant.get("extra", {}),
             }
             body = json.dumps({"id_token": f"x.{proxy.b64(json.dumps(claims).encode())}.y"}).encode()
@@ -243,10 +244,12 @@ class ProxyCase(unittest.TestCase):
         self.assertEqual(self.login(email="x" + OWNER)[0], 403)
         self.assertEqual(self.login(email="")[0], 403)
 
-    def test_callback_refuses_unverified_email(self):
-        status, _, body = self.login(extra={"email_verified": False})
-        self.assertEqual(status, 403)
-        self.assertIn(b"not verified", body)
+    def test_callback_refuses_an_email_that_is_not_verified(self):
+        for verified in (False, None, "true"):  # false, absent-as-null, and a string
+            status, res, body = self.login(extra={"email_verified": verified})
+            self.assertEqual(status, 403, verified)
+            self.assertIn(b"not verified", body)
+            self.assertNotIn(proxy.SESSION_COOKIE, self.set_cookies(res))
 
     def test_callback_refuses_wrong_issuer_audience_expiry_and_nonce(self):
         for extra, why in (
