@@ -81,6 +81,7 @@ through cert-manager, and Traefik routes by host. Manifests are in
 | `git2` | Gitea | Keycloak (OIDC) | `gitea.yaml` |
 | `aluda` | aluda model editor and simulator: a static egui/wasm bundle, everything runs in the browser | none | `aluda.yaml` |
 | `timer` | Pomodoro timer | Keycloak (client `pomodoro`), owner only; anyone can watch | `pomodoro.yaml` |
+| `fbot` | the factorio-bot's live run as an HLS stream, proxied from the bot host (192.168.1.148:8097, outside the cluster, hand-set endpoint) | Keycloak (client `fbot-stream`), owner only; nothing is public | `fbot-stream.yaml`, `fbot-stream-secrets.yaml`, `fbot-stream/` |
 | `admin` | middleware admin console: NATS channels, mTLS certificate requests and board enrolment | Keycloak (client `admin`), owner only | `admin.yaml` |
 | `grafana` | Grafana, with the pub/sub dashboard (`grafana/pubsub.json`) | Keycloak (client `grafana`), owner only | `monitoring.yaml` |
 | `nats` | NATS over websocket, for browsers | NATS's own config (`nats-config` Secret) | `nats.yaml` |
@@ -90,6 +91,35 @@ In-cluster only: PostgreSQL (`postgres.yaml`, one server for Keycloak and
 Gitea; it also creates a database for Gerrit, which keeps its data
 in NoteDb instead) and Prometheus (`monitoring.yaml`, scrapes the admin
 console's `/metrics` through its Service with a bearer token).
+
+### Watching a run on a phone
+
+`https://fbot.${SITE_HOST}` shows what the factorio-bot is doing right now, as
+live video, to the owner and nobody else:
+
+1. Open the address in the phone's browser (iOS Safari plays the stream
+   itself; Android Chrome uses the hls.js the page loads). No app, no VNC.
+2. Keycloak asks for the owner's passkey the first time; the session cookie
+   then lasts a day.
+3. The page is a `<video>` of the bot's screen, about 10 s behind real time.
+   It is view-only: for control use `live/vncview.py` from the LAN.
+
+The video comes from the factorio-bot host, `192.168.1.148:8097`
+(`live/stream.py` in jvishnefske/factorio-bot, started with every run). Nothing in
+the cluster starts it, so between runs the proxy answers 502, "the stream source is not
+reachable". The Service `fbot-source` and its
+hand-set EndpointSlice point at that address; change both if it moves.
+
+`fbot-stream/proxy.py` is the proxy (stdlib Python in the stock python image,
+pinned by digest): Keycloak login with PKCE, an owner-only check on the ID
+token's e-mail (`POMODORO_OWNER_EMAIL`, verified), a signed cookie, and it
+forwards only `GET`/`HEAD` of `/`, `/stream.m3u8` and `/<name>.ts`, only with a
+session. `python3 -m unittest discover -s apps/vishnefske/fbot-stream` runs
+its tests (`validate` does too). After a deploy, check: `kubectl -n vishnefske
+get job fbot-stream-secrets` completed, `get certificate`/`ingress` has
+`fbot-stream-tls` ready, and `curl -sI https://fbot.${SITE_HOST}/` answers a 302
+to `/auth/login`, `curl -s -o /dev/null -w '%{http_code}'
+https://fbot.${SITE_HOST}/stream.m3u8` a 401.
 
 ### Admin console
 

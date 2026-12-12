@@ -93,6 +93,11 @@ else
   shellcheck --shell=bash --external-sources --source-path=/dev/null "${own[@]}" || status=1
 fi
 
+# The Python that runs in the cluster (stdlib only, in a stock image): its
+# own tests, against a fake Keycloak and a fake backend, over real sockets.
+echo "== fbot-stream proxy tests"
+python3 -B -m unittest discover -s "$repo/apps/vishnefske/fbot-stream" || status=1
+
 echo "== ansible/cluster.yml"
 (cd "$repo/ansible" && ansible-playbook --syntax-check cluster.yml) || status=1
 

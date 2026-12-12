@@ -6,6 +6,10 @@ resources:
   - site.yaml
   - rust.yaml
   - pomodoro.yaml
+  - fbot-stream.yaml
+  - fbot-stream-secrets.yaml
+  # The proxy's script as a ConfigMap (its own kustomization, so that it keeps its hash).
+  - fbot-stream
   - aluda.yaml
   - postgres.yaml
   - keycloak.yaml

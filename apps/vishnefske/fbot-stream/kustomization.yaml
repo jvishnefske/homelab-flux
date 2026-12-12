@@ -1,0 +1,14 @@
+# The fbot-stream proxy's script as the ConfigMap `fbot-stream-proxy`, mounted
+# by the Deployment in ../fbot-stream.yaml. A kustomization of its own because
+# the parent's generatorOptions turn the hash suffix off for its ConfigMaps;
+# this one keeps it, so an edited script changes the Deployment's volume and
+# restarts the pod. Flux must not substitute in it (the script has no `$`
+# today; the annotation keeps it that way).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: fbot-stream-proxy
+    files: [proxy.py]
+    options:
+      annotations:
+        kustomize.toolkit.fluxcd.io/substitute: disabled

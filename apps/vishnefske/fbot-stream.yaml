@@ -1,0 +1,130 @@
+# https://fbot.${SITE_HOST}: the factorio-bot's live run, watched from a phone.
+#
+# The bot's host (192.168.1.148, the factorio-bot repo's live/stream.py) serves
+# an HLS stream and a one-page player over plain HTTP, with no login. Nothing
+# in the cluster starts or supervises it: it is there while a run is going.
+# This file puts it on the internet behind a Keycloak login:
+#
+#   phone --TLS--> Traefik --> fbot-stream (this proxy, OIDC) --> fbot-source
+#                                                                 (192.168.1.148:8097)
+#
+# fbot-stream is a small stdlib-only Python reverse proxy (fbot-stream/proxy.py,
+# with its tests): owner-only login through Keycloak (client `fbot-stream`,
+# made by fbot-stream-secrets.yaml), then GET/HEAD of `/`, `/stream.m3u8` and
+# `/<name>.ts` and nothing else, only with a valid session cookie. The same
+# per-app login as pomodoro and admin, rather than a shared forward-auth
+# gateway the cluster does not have. Unlike pomodoro, nobody can just watch.
+#
+# The image is the stock python one, pinned by digest, and the script is
+# mounted from the ConfigMap `fbot-stream-proxy` (fbot-stream/kustomization.yaml; its name
+# carries a hash, so a new script restarts the pod). It talks to Keycloak at
+# https://auth.${SITE_HOST}, which CoreDNS answers inside the cluster
+# (infrastructure/configs/coredns-custom.yaml), like pomodoro's does.
+#
+# The backend is outside the cluster: a selector-less Service whose endpoint is
+# set by hand, like rust.yaml. If the bot host's address changes, change it
+# here and in the factorio-bot `--stream-bind`.
+apiVersion: v1
+kind: Service
+metadata:
+  name: fbot-source
+spec:
+  ports: [{ name: http, port: 8097, targetPort: 8097 }]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: fbot-source-1
+  labels:
+    kubernetes.io/service-name: fbot-source
+    endpointslice.kubernetes.io/managed-by: homelab-flux
+addressType: IPv4
+ports: [{ name: http, port: 8097, protocol: TCP }]
+endpoints:
+  - addresses: ["192.168.1.148"]
+    conditions: { ready: true }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fbot-stream
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: fbot-stream }
+  template:
+    metadata:
+      labels: { app: fbot-stream }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: fbot-stream
+          # python:3.13-alpine, pinned by digest like the Jobs' alpine/k8s.
+          image: docker.io/library/python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+          imagePullPolicy: IfNotPresent
+          command: [python, -u, /app/proxy.py]
+          env:
+            - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+            - { name: PUBLIC_URL, value: "https://fbot.${SITE_HOST}" }
+            - { name: OWNER_EMAIL, value: "${POMODORO_OWNER_EMAIL}" }
+            - { name: KEYCLOAK_URL, value: "https://auth.${SITE_HOST}" }
+            - { name: KEYCLOAK_REALM, value: vishnefske }
+            - { name: OIDC_CLIENT_ID, value: fbot-stream }
+            - { name: BACKEND_URL, value: "http://fbot-source:8097" }
+            - name: SESSION_SECRET
+              valueFrom: { secretKeyRef: { name: fbot-stream, key: SESSION_SECRET } }
+            - name: OIDC_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: fbot-stream, key: OIDC_CLIENT_SECRET } }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 30
+          volumeMounts:
+            - { name: app, mountPath: /app, readOnly: true }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+      volumes:
+        - name: app
+          configMap: { name: fbot-stream-proxy }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fbot-stream
+spec:
+  selector: { app: fbot-stream }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fbot-stream
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    # HTTPS only: the session cookie is Secure and the stream is private.
+    # Plain http still redirects (the web entrypoint's catch-all, see admin.yaml).
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: ["fbot.${SITE_HOST}"]
+      secretName: fbot-stream-tls
+  rules:
+    - host: "fbot.${SITE_HOST}"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: fbot-stream, port: { name: http } } }
