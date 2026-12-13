@@ -1,0 +1,48 @@
+# The Flux controllers of the full cluster (clusters/homelab/flux-system), cut
+# down for one 1.8 GB node: no notification-controller (no Alerts, no
+# Receivers here), memory limits on the three that remain, and the full
+# cluster's sync objects removed (clusters/homelab-edge/flux-system adds its own).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../clusters/homelab/flux-system
+patches:
+  - target: { group: source.toolkit.fluxcd.io, kind: OCIRepository, name: flux-system }
+    patch: |-
+      $patch: delete
+      apiVersion: source.toolkit.fluxcd.io/v1
+      kind: OCIRepository
+      metadata: { name: flux-system }
+  - target: { group: kustomize.toolkit.fluxcd.io, kind: Kustomization, name: flux-system }
+    patch: |-
+      $patch: delete
+      apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      metadata: { name: flux-system }
+  - target: { kind: Deployment, name: notification-controller }
+    patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: notification-controller }
+  - target: { kind: Service, name: "^(notification-controller|webhook-receiver)$" }
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Service
+      metadata: { name: any }
+  - target: { kind: Deployment, name: source-controller }
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value: { requests: { cpu: 20m, memory: 48Mi }, limits: { memory: 192Mi } }
+  - target: { kind: Deployment, name: kustomize-controller }
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 320Mi } }
+  - target: { kind: Deployment, name: helm-controller }
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 320Mi } }

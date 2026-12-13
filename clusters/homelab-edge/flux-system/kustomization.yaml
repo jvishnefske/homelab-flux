@@ -1,0 +1,8 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The slimmed controllers (overlays/edge/flux) and this entry point's sync.
+# The NixOS image builds this directory once to get the first copy onto the
+# node; from then on Flux reconciles it like clusters/homelab/flux-system.
+resources:
+  - ../../../overlays/edge/flux
+  - gotk-sync.yaml

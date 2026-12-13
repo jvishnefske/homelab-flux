@@ -22,7 +22,12 @@ subst="python3 $repo/scripts/flux-subst.py"
 catalog='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
 status=0
+# Every Flux entry point: the full cluster and the single-node edge (apu2).
+# The edge's built apps must be exactly overlays/edge/allowed-objects.txt, so
+# an app added to apps/vishnefske cannot reach a 1.8 GB node unnoticed.
+for cluster in homelab homelab-edge; do
 while IFS=$'\t' read -r name path sub; do
+  name="$cluster-$name"
   dir="$work/src/${path#./}"
   echo "== $name: $path$([[ "$sub" = 1 ]] && echo ' (substituted)')"
   if [[ ! -d "$dir" ]]; then
@@ -43,7 +48,27 @@ while IFS=$'\t' read -r name path sub; do
   fi
   kubeconform -strict -summary -ignore-missing-schemas \
     -schema-location default -schema-location "$catalog" "$out" || status=1
-done < <($subst kustomizations "$repo/clusters/homelab")
+  if [[ "$path" = ./overlays/edge/apps ]]; then
+    $subst objects < "$out" | sort > "$work/edge-apps.objects"
+    grep -v '^#' "$repo/overlays/edge/allowed-objects.txt" | sort > "$work/edge-apps.allowed"
+    if ! diff -u "$work/edge-apps.allowed" "$work/edge-apps.objects"; then
+      echo "   the edge apps differ from overlays/edge/allowed-objects.txt"; status=1
+    fi
+  fi
+done < <($subst kustomizations "$repo/clusters/$cluster")
+done
+
+# The substitution check itself: a variable cluster-vars does not define must
+# fail the build, not become an empty string on the node.
+echo "== substitution fails on a missing variable"
+# shellcheck disable=SC2016 # the single quotes are the point: a literal ${VAR}
+if echo 'a: ${NOT_DEFINED_ANYWHERE}' | $subst subst "$repo/scripts/ci-cluster-vars.env" >/dev/null 2>&1; then
+  echo "   flux-subst.py accepted an undefined variable"; status=1
+fi
+# And every variable the edge uses is one of the three ansible/cluster.yml sets.
+for v in $(grep -rhoE '\$\{[A-Z_]+' "$repo/apps/vishnefske/site.yaml" "$repo/apps/vishnefske/aluda.yaml" "$repo/infrastructure" | sort -u | tr -d '$\{'); do
+  grep -q "^$v=" "$repo/scripts/ci-cluster-vars.env" || { echo "   edge uses \${$v}, not in ci-cluster-vars.env"; status=1; }
+done
 
 # Shell scripts that live in a ConfigMap and are run by a Job (keycloak-config,
 # admin-secrets, express-secrets, ...). They are the part of this repo that

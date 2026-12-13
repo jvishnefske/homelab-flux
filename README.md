@@ -66,6 +66,28 @@ branch -> PR -> validate (required) -> automerge -> main
   `flux install --version=<v> --export > clusters/homelab/flux-system/gotk-components.yaml`,
   and bump the Flux version pinned in `publish.yml` and `rollback.yml`.
 
+## Single-node entry point (`clusters/homelab-edge`)
+
+When the Wyse is down, the APU2 can run alone as a one-node k3s (server, SQLite)
+with Flux from its NixOS image (`modules/k3s/standalone.nix`). It follows the
+same signed artifact as the full cluster but reconciles `./clusters/homelab-edge`:
+
+```
+clusters/homelab-edge/   flux-system (slimmed controllers + sync), infrastructure.yaml, apps.yaml
+overlays/edge/           kustomize overlays ON the existing manifests:
+  flux/                  gotk-components without notification-controller, memory limits
+  controllers/           cert-manager without the wyse pin, memory limits; Traefik tuning
+  configs/               ClusterIssuer, CoreDNS override, TLS 1.3 (unchanged)
+  apps/                  apps/vishnefske minus everything but site, aluda and /rust's Service
+  allowed-objects.txt    what overlays/edge/apps may build; validate fails otherwise
+```
+
+`clusters/homelab` is untouched and stays the entry point for the full cluster;
+a node follows exactly one of them. The edge needs the `cluster-vars` Secret
+(SITE_HOST, LETSENCRYPT_EMAIL, POMODORO_OWNER_EMAIL) and no other Secret.
+Switching back to the full cluster means pointing the node's `flux-system`
+Kustomization (or the image's pinned sync file) at `./clusters/homelab`.
+
 ## Services
 
 Every host below is `<name>.${SITE_HOST}`; TLS comes from Let's Encrypt
