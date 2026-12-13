@@ -85,6 +85,8 @@ overlays/edge/           kustomize overlays ON the existing manifests:
 `clusters/homelab` is untouched and stays the entry point for the full cluster;
 a node follows exactly one of them. The edge needs the `cluster-vars` Secret
 (SITE_HOST, LETSENCRYPT_EMAIL, POMODORO_OWNER_EMAIL) and no other Secret.
+Its Secret is made with `ansible-playbook cluster.yml -e single_node=true`
+(see the playbook's header): only `cluster-vars`, nothing for pods that do not run.
 Switching back to the full cluster means pointing the node's `flux-system`
 Kustomization (or the image's pinned sync file) at `./clusters/homelab`.
 
