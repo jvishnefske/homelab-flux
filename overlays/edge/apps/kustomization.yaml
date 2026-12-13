@@ -1,0 +1,57 @@
+# The edge of vishnefske.com on one node: the static site, the /rust route's
+# Service, and aluda. Built ON the full app set (so the image tags that
+# deploy-site.sh bumps stay in one place) with everything else deleted.
+#
+# Deleting is a deny list, so scripts/validate.sh also checks the built
+# objects against overlays/edge/allowed-objects.txt: an app added to
+# apps/vishnefske fails validate until it is deleted here (or allowed there),
+# instead of landing on a 1.8 GB node.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../apps/vishnefske
+patches:
+  # Kinds the edge has none of.
+  - target: { kind: "^(ServiceAccount|Role|RoleBinding|ConfigMap|PersistentVolumeClaim|CronJob|DaemonSet|Job|Certificate|NetworkPolicy|IngressRoute|IngressRouteTCP|Middleware)$" }
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: any }
+  # Kinds that have edge members: delete the others by name.
+  - target:
+      kind: Deployment
+      name: "^(admin|express|fbot-stream|gerrit|gitea|grafana|keycloak|mesh-zenohd|mw-updates|nats|pomodoro|postgres|prometheus|pubsub|updates-zenohd)$"
+    patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: any }
+  - target:
+      kind: Service
+      name: "^(admin|express|fbot-source|fbot-stream|gerrit|gitea|grafana|keycloak|mesh-zenohd|nats|pomodoro|postgres|prometheus|pubsub|updates-zenohd)$"
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Service
+      metadata: { name: any }
+  - target:
+      kind: Ingress
+      name: "^(admin|fbot-stream|gerrit|gitea|grafana|keycloak|nats|pomodoro|updates)$"
+    patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata: { name: any }
+  - target: { kind: EndpointSlice, name: "^fbot-source-1$" }
+    patch: |-
+      $patch: delete
+      apiVersion: discovery.k8s.io/v1
+      kind: EndpointSlice
+      metadata: { name: any }
+  # site: one replica on the one node; the full cluster's required
+  # anti-affinity would be satisfied by one pod, but is meaningless here.
+  - target: { kind: Deployment, name: site }
+    patch: |-
+      - { op: replace, path: /spec/replicas, value: 1 }
+      - { op: remove, path: /spec/template/spec/affinity }

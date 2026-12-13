@@ -1,0 +1,10 @@
+# kind/name of every object overlays/edge/apps may build (checked by scripts/validate.sh)
+Namespace/vishnefske
+Deployment/site
+Deployment/aluda
+Service/site
+Service/aluda
+Service/rust
+Ingress/site
+Ingress/aluda
+EndpointSlice/rust-1

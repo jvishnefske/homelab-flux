@@ -1,0 +1,6 @@
+# ClusterIssuer, CoreDNS override (answers the site host with the APU2, which
+# is this node) and the TLS 1.3 default: all unchanged from the full cluster.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../infrastructure/configs

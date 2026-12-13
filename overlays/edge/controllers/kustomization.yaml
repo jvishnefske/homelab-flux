@@ -1,0 +1,23 @@
+# cert-manager and the Traefik tuning of the full cluster, for one 1.8 GB node:
+# no wyse pin, memory limits on every cert-manager pod. Traefik already has
+# requests/limits and a DaemonSet is one pod on one node.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../infrastructure/controllers
+patches:
+  - target: { group: helm.toolkit.fluxcd.io, kind: HelmRelease, name: cert-manager }
+    patch: |-
+      - { op: remove, path: /spec/values/nodeSelector }
+      - { op: remove, path: /spec/values/webhook/nodeSelector }
+      - { op: remove, path: /spec/values/cainjector/nodeSelector }
+      - { op: remove, path: /spec/values/startupapicheck/nodeSelector }
+      - op: add
+        path: /spec/values/resources
+        value: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
+      - op: add
+        path: /spec/values/webhook/resources
+        value: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+      - op: add
+        path: /spec/values/cainjector/resources
+        value: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }

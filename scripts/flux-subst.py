@@ -10,6 +10,9 @@
       YAML file holding Kubernetes objects, and every subdirectory that has its
       own kustomization.yaml (other subdirectories are searched the same way).
 
+  flux-subst.py objects
+      Read a multi-document YAML stream, print \"Kind/name\" per object.
+
   flux-subst.py subst VARS_FILE < built.yaml > substituted.yaml
       Flux postBuild substitution, object by object. ${VAR} is replaced from
       VARS_FILE (KEY=value lines), ${VAR:=default} and ${VAR:-default} fall
@@ -124,7 +127,16 @@ def subst(vars_file):
     yaml.safe_dump_all(docs, sys.stdout, width=1 << 30)
 
 
+def objects(_=None):
+    for doc in yaml.safe_load_all(sys.stdin):
+        if doc:
+            print(f"{doc['kind']}/{doc['metadata']['name']}")
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["objects"] and len(sys.argv) == 2:
+        objects()
+        sys.exit(0)
     if len(sys.argv) != 3 or sys.argv[1] not in ("kustomizations", "generate", "subst"):
         sys.exit(__doc__)
     {"kustomizations": kustomizations, "generate": generate, "subst": subst}[sys.argv[1]](sys.argv[2])
