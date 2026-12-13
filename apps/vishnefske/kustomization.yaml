@@ -37,7 +37,7 @@ generatorOptions:
 # Nix-built images, preloaded on the nodes (imagePullPolicy: Never).
 # newTag = git rev of the vishnefske.com repo; bumped by deploy-site.sh.
 images:
-  - { name: vishnefske/site, newTag: "8684979" }
+  - { name: vishnefske/site, newTag: "cc0ae04" }
   - { name: vishnefske/pomodoro, newTag: "8684979" }
   - { name: vishnefske/postgres, newTag: "8684979" }
   - { name: vishnefske/keycloak, newTag: "8684979" }
