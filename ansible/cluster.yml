@@ -14,6 +14,13 @@
 #
 # Overrides: SECRETS_DIR / KUBECONFIG env vars, or -e secrets_dir=… -e kubeconfig=…;
 # -e restart=false to skip rollout restarts; -e show_secrets=true to log values.
+#
+# One-node cluster (clusters/homelab-edge: apu2 alone, edge only):
+#   cd ansible && KUBECONFIG=<apu2's k3s.yaml> ansible-playbook cluster.yml -e single_node=true --check --diff
+# creates only the Secrets of the apps that run there (`edge: true` below:
+# cluster-vars) and skips everything for pods that do not exist on it (the
+# other Secrets, the edge-ca check, Gitea's login source). Nothing is printed
+# from secrets.env.
 - name: Cluster secrets and one-time setup
   hosts: localhost
   gather_facts: false
@@ -24,6 +31,7 @@
     ns: vishnefske
     restart: true
     show_secrets: false
+    single_node: false # true: only what clusters/homelab-edge runs (see above)
 
     env_lines: "{{ lookup('file', secrets_dir ~ '/secrets.env').splitlines() | reject('match', '^\\s*(#|$)') | list }}"
     senv: "{{ dict(env_lines | map('regex_replace', '^([^=]*)=.*$', '\\1') | zip(env_lines | map('regex_replace', '^[^=]*=', ''))) }}"
@@ -32,6 +40,7 @@
     # restarts: Deployments in `ns` to roll when the Secret changes.
     secrets:
       - name: cluster-vars # Flux postBuild substitution
+        edge: true
         namespace: flux-system
         env:
           SITE_HOST: SITE_HOST
@@ -111,7 +120,7 @@
       kubernetes.core.k8s:
         state: present
         definition: { apiVersion: v1, kind: Namespace, metadata: { name: "{{ item }}" } }
-      loop: [flux-system, "{{ ns }}"]
+      loop: "{{ ['flux-system'] if single_node | bool else ['flux-system', ns] }}"
 
     - name: Secrets
       ansible.builtin.include_tasks: tasks/secret.yml
@@ -120,6 +129,7 @@
       when:
         - item.if_file is not defined or (secrets_dir ~ '/' ~ item.if_file) is file
         - item.if_env is not defined or item.if_env in senv
+        - not single_node | bool or item.edge | default(false)
 
     - name: Restart deployments whose Secrets changed
       kubernetes.core.k8s:
@@ -137,6 +147,7 @@
       when: restart | bool
 
     - name: Read edge-ca Secrets
+      when: not single_node | bool
       kubernetes.core.k8s_info:
         kind: Secret
         namespace: "{{ ns }}"
@@ -147,6 +158,7 @@
       register: external
 
     - name: edge-ca Secrets exist with their keys
+      when: not single_node | bool
       ansible.builtin.assert:
         that:
           - item.resources | length == 1
@@ -159,6 +171,7 @@
     # Gitea -> Keycloak login. The source must be named `keycloak` to match
     # the realm's redirect URI (/user/oauth2/keycloak/callback).
     - name: Gitea login sources
+      when: not single_node | bool
       ansible.builtin.command: >-
         kubectl -n {{ ns }} exec deploy/gitea --
         gitea admin auth list --config /data/custom/conf/app.ini
@@ -168,6 +181,7 @@
       register: gitea_auth
 
     - name: Gitea login source names
+      when: not single_node | bool
       ansible.builtin.set_fact:
         gitea_sources: "{{ gitea_auth.stdout_lines[1:] | map('regex_replace', '^\\S+\\s+(\\S+).*$', '\\1') | list }}"
 
@@ -175,7 +189,7 @@
       ansible.builtin.debug:
         msg: gitea has no `keycloak` auth source
       changed_when: true
-      when: ansible_check_mode and 'keycloak' not in gitea_sources
+      when: not single_node | bool and ansible_check_mode and 'keycloak' not in gitea_sources
 
     - name: Gitea keycloak login source
       ansible.builtin.command:
@@ -198,4 +212,4 @@
           - --auto-discover-url=https://auth.{{ senv.SITE_HOST }}/realms/vishnefske/.well-known/openid-configuration
       environment: { KUBECONFIG: "{{ kubeconfig }}" }
       no_log: "{{ not show_secrets | bool }}"
-      when: not ansible_check_mode and 'keycloak' not in gitea_sources
+      when: not single_node | bool and not ansible_check_mode and 'keycloak' not in gitea_sources
