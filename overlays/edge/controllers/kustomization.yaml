@@ -12,6 +12,12 @@ patches:
       - { op: remove, path: /spec/values/webhook/nodeSelector }
       - { op: remove, path: /spec/values/cainjector/nodeSelector }
       - { op: remove, path: /spec/values/startupapicheck/nodeSelector }
+      # First start on a slow link: quay.io pulled the webhook image in 8 minutes
+      # in the QEMU test, past Helm's 5 m wait, and the release then sat in
+      # Stalled=True RetriesExceeded until the next hourly interval. Wait longer
+      # and keep retrying the install.
+      - { op: add, path: /spec/timeout, value: 15m }
+      - { op: add, path: /spec/install/remediation, value: { retries: -1 } }
       - op: add
         path: /spec/values/resources
         value: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
