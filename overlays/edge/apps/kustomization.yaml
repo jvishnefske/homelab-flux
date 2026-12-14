@@ -21,7 +21,7 @@ patches:
   # Kinds that have edge members: delete the others by name.
   - target:
       kind: Deployment
-      name: "^(admin|express|fbot-stream|gerrit|gitea|grafana|keycloak|mesh-zenohd|mw-updates|nats|pomodoro|pond|pond-guacd|postgres|prometheus|pubsub|updates-zenohd)$"
+      name: "^(admin|cloudflared|express|fbot-stream|gerrit|gitea|grafana|keycloak|mesh-zenohd|mw-updates|nats|pomodoro|pond|pond-guacd|postgres|prometheus|pubsub|updates-zenohd)$"
     patch: |-
       $patch: delete
       apiVersion: apps/v1

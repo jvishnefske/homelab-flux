@@ -120,6 +120,15 @@
         if_file: pond-connections.json
         files: { pond-connections.json: pond-connections.json }
         reruns: [pond-db]
+      # The Cloudflare Tunnel token for cloudflared, only when the owner uses
+      # the opt-in cloudflare-tunnel component (apps/vishnefske/CLOUDFLARE.md;
+      # `scripts/cloudflare-tunnel.sh --print-token` prints it). No
+      # `restarts:` on purpose: the Deployment exists only with the component
+      # on, and restarting a missing one would fail the play. After rotating
+      # the token: kubectl -n vishnefske rollout restart deploy/cloudflared.
+      - name: cloudflared
+        if_env: CLOUDFLARE_TUNNEL_TOKEN
+        env: { TUNNEL_TOKEN: CLOUDFLARE_TUNNEL_TOKEN }
 
     # Owned by `sudo edge-ca` on the Wyse: only verified here, never written.
     external_secrets:

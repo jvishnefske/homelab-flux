@@ -1,0 +1,158 @@
+# cloudflared: the outbound-only connector of the remotely-managed Cloudflare
+# Tunnel `pond`. Part of the opt-in cloudflare-tunnel component
+# (kustomization.yaml here; ../CLOUDFLARE.md has the design and the steps).
+#
+#   phone --HTTPS--> Cloudflare edge: Access (owner's e-mail, one-time PIN)
+#                       | tunnel (QUIC or HTTP/2 to the edge on :7844, outbound)
+#                    cloudflared pod (wyse): checks Cf-Access-Jwt-Assertion
+#                       | HTTP/1.1, WebSocket upgrade passes through
+#                    Service pond :80 -> oauth2-proxy :4180 (Keycloak login)
+#                                         -> Guacamole 127.0.0.1:8080
+#
+# Its routes are not here: a remotely-managed tunnel takes its ingress rules
+# from Cloudflare (scripts/cloudflare-tunnel.sh writes them):
+#
+#   1. pond.${SITE_HOST}, path ^/\.well-known/acme-challenge/
+#        -> http://traefik.kube-system.svc.cluster.local:80
+#           (Host pond.${SITE_HOST}; Let's Encrypt renewals of pond-tls, behind
+#           an Access *bypass* app for that path only)
+#   2. pond.${SITE_HOST}
+#        -> http://pond.vishnefske.svc.cluster.local:80
+#           access: { required: true, teamName: <team>, audTag: [<Pond app>] }
+#   3. anything else -> http_status:404
+#
+# Rule 2's `access` makes cloudflared itself verify the Access JWT on every
+# request -- signature against https://<team>.cloudflareaccess.com/cdn-cgi/
+# access/certs, issuer, expiry, and the Pond app's AUD -- and answer 403
+# without one, WebSocket upgrades included, before anything is sent to Pond
+# (ingress/middleware/jwtvalidator.go and proxy/proxy.go at 2026.12.0). A
+# request that came through the tunnel but not through Access gets nowhere.
+#
+# The token: Secret `cloudflared`, key TUNNEL_TOKEN, made out of band
+# (SECRETS.md). It is read from a file (TUNNEL_TOKEN_FILE), not the
+# environment. Anyone holding it can run a connector for this tunnel and so
+# receive (already Access-checked) Pond traffic; it grants nothing else.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+spec:
+  # One: Pond is one pod on the Wyse, so a second connector would add no
+  # availability. Rollouts surge a new pod before the old one goes.
+  replicas: 1
+  selector:
+    matchLabels: { app: cloudflared }
+  template:
+    metadata:
+      labels: { app: cloudflared }
+    spec:
+      # Next to Pond, off the 1.8 GB APU2.
+      nodeSelector: { kubernetes.io/hostname: wyse }
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The token file is root-owned; group 65532 with mode 0440 is what
+        # lets the nonroot user read it.
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: cloudflared
+          # Distroless (nonroot, 65532), entrypoint `cloudflared`, with
+          # NO_AUTOUPDATE=true already set. Bump tag and digest together.
+          image: docker.io/cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+          imagePullPolicy: IfNotPresent
+          args:
+            - tunnel
+            - --no-autoupdate
+            - --loglevel=info
+            # /ready (200 once at least one edge connection is up) and
+            # /metrics. 0.0.0.0 so the kubelet can probe it; the
+            # NetworkPolicy below admits nothing else.
+            - --metrics=0.0.0.0:2000
+            # No pprof or metrics through Cloudflare's remote management.
+            - --management-diagnostics=false
+            - run
+          env:
+            - { name: TUNNEL_TOKEN_FILE, value: /etc/cloudflared/token }
+          ports: [{ name: metrics, containerPort: 2000 }]
+          readinessProbe:
+            httpGet: { path: /ready, port: metrics }
+            periodSeconds: 10
+          # Restart if no edge connection comes back within about a minute.
+          livenessProbe:
+            httpGet: { path: /ready, port: metrics }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - { name: token, mountPath: /etc/cloudflared, readOnly: true }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 256Mi }
+      volumes:
+        - name: token
+          secret:
+            secretName: cloudflared
+            items: [{ key: TUNNEL_TOKEN, path: token }]
+            defaultMode: 0440
+---
+# cloudflared takes no connections (the kubelet's probes are allowed by k3s's
+# policy controller). Out: Cloudflare's edge on 7844 (QUIC/UDP, or HTTP/2 on
+# TCP), HTTPS for the Access signing keys, DNS, and in the cluster only Pond's
+# oauth2-proxy and Traefik's plain-HTTP port (the ACME route).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cloudflared
+spec:
+  podSelector:
+    matchLabels: { app: cloudflared }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
+      ports:
+        - { port: 7844, protocol: UDP }
+        - { port: 7844, protocol: TCP }
+        - { port: 443, protocol: TCP }
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to:
+        - podSelector: { matchLabels: { app: pond } }
+      ports: [{ port: 4180, protocol: TCP }]
+    # Traefik's `web` entrypoint (container port 8000 behind the Service's
+    # 80; policies see the pod port).
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: traefik }
+      ports: [{ port: 8000, protocol: TCP }]
+---
+# NetworkPolicy `pond` (pond.yaml) admits Traefik to oauth2-proxy; policies
+# add up, so this admits cloudflared too, to the same port and nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pond-from-cloudflared
+spec:
+  podSelector:
+    matchLabels: { app: pond }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: cloudflared } }
+      ports: [{ port: 4180, protocol: TCP }]

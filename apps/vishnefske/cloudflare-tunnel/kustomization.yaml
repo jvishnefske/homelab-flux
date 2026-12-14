@@ -1,0 +1,44 @@
+# Pond through Cloudflare (Tunnel + Access) instead of the router's port
+# forward. OPT-IN: nothing references this component until the owner adds it,
+# so merging it changes nothing in the cluster:
+#
+#   components: [admin-tpm, cloudflare-tunnel]     # ../kustomization.yaml
+#
+# Turn it on only after the Cloudflare side exists and Secret `cloudflared`
+# (key TUNNEL_TOKEN) is in the cluster; ../CLOUDFLARE.md has the steps in
+# order and the way back. With it on:
+#
+#   - cloudflared (cloudflared.yaml) runs the remotely-managed tunnel `pond`,
+#     which hands pond.${SITE_HOST} to the pond Service (oauth2-proxy) only
+#     after checking the request's Cloudflare Access JWT;
+#   - NetworkPolicy pond-from-cloudflared lets it reach oauth2-proxy;
+#   - pond's Traefik routes answer only the LAN (pond-lan-only.yaml), so from
+#     the internet there is no way to Pond except through Access.
+#
+# scripts/validate.sh builds the apps with this component on as well, so an
+# opt-in component cannot rot unnoticed.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - cloudflared.yaml
+  - pond-lan-only.yaml
+patches:
+  # The middleware lists of pond.yaml's two Ingresses with the LAN-only one
+  # first. Each value must stay "vishnefske-pond-lan-only@kubernetescrd," +
+  # the list in pond.yaml: scripts/validate.sh fails if they drift apart.
+  - target: { kind: Ingress, name: pond }
+    patch: |-
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: pond
+        annotations:
+          traefik.ingress.kubernetes.io/router.middlewares: vishnefske-pond-lan-only@kubernetescrd,vishnefske-pond-headers@kubernetescrd,vishnefske-pond-inflight@kubernetescrd,vishnefske-pond-limit@kubernetescrd
+  - target: { kind: Ingress, name: pond-login }
+    patch: |-
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: pond-login
+        annotations:
+          traefik.ingress.kubernetes.io/router.middlewares: vishnefske-pond-lan-only@kubernetescrd,vishnefske-pond-headers@kubernetescrd,vishnefske-pond-login-limit@kubernetescrd
