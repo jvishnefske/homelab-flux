@@ -40,6 +40,9 @@ spec:
       labels: { app: aluda }
     spec:
       automountServiceAccountToken: false
+      # The Service is named `aluda`, so Kubernetes would inject ALUDA_PORT=tcp://<ip>:80,
+      # which aluda-app-serve reads as its own port setting and refuses.
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
