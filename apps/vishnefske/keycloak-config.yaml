@@ -619,10 +619,10 @@ data:
     # only when it does. The realm default below reaches clients made later
     # and nothing else, so each existing client is given the scopes here.
     # Clients are made by the admin-secrets, express-secrets, fbot-stream-secrets
-    # and guacamole-secrets Jobs or by the
+    # and pond-secrets Jobs or by the
     # realm import, never here; one this realm does not have is skipped.
     # express's `groups` claim needs no scope: its mapper is on the client.
-    for c in admin mwctl express gerrit gitea pomodoro grafana fbot-stream guacamole; do
+    for c in admin mwctl express gerrit gitea pomodoro grafana fbot-stream pond; do
       cid=$(client_uuid "$c")
       if [ -z "$cid" ]; then
         echo "no client $c in realm $realm: its scopes are not set"

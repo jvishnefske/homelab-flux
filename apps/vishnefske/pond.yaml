@@ -1,20 +1,22 @@
-# Apache Guacamole (guac.${SITE_HOST}): the owner's LAN desktops (VNC) in a
-# browser, from anywhere. GUACAMOLE.md has the design, the owner's steps and
+# Pond (pond.${SITE_HOST}) is Apache Guacamole: the owner's LAN desktops (VNC)
+# in a browser, from anywhere. "Pond" is only our name for it (hostnames,
+# Keycloak client, Secrets, the page title); images, extensions, paths in the
+# containers and guacd are upstream's and keep their names. POND.md has the design, the owner's steps and
 # the residual risks; this header is the short version.
 #
-#   phone --HTTPS--> Traefik --> guacamole pod                      (wyse)
+#   phone --HTTPS--> Traefik --> pond pod                           (wyse)
 #                                  oauth2-proxy :4180   Keycloak login
 #                                  guacamole 127.0.0.1:8080          |
 #                                        |  guacd protocol           |
-#                                  guacd pod :4822 (wyse) --VNC--> desktops
+#                                  pond-guacd pod :4822 (wyse) --VNC--> desktops
 #
 # Login. Guacamole 1.6.0's OpenID extension speaks only the implicit flow
 # (response_type=id_token: no authorization code, no PKCE, no client secret;
 # AuthenticationProviderService.java hard-codes it, GUACAMOLE-1200 is open).
 # So Keycloak is spoken to by oauth2-proxy instead, with the authorization-code
-# flow, PKCE S256 and a confidential client (`guacamole`, made with its Secret
-# by the guacamole-secrets Job). oauth2-proxy lets a request through only with
-# a session of the owner -- the client role guacamole:owner AND the owner's
+# flow, PKCE S256 and a confidential client (`pond`, made with its Secret
+# by the pond-secrets Job). oauth2-proxy lets a request through only with
+# a session of the owner -- the client role pond:owner AND the owner's
 # verified e-mail -- and then sets X-Forwarded-Email, which Guacamole's header
 # extension takes as the username. Nothing of Guacamole is reachable from the
 # internet without that session: not its login API, not its pages.
@@ -26,15 +28,15 @@
 # case, `_` for `-`) before it sets its own (skip-auth-strip-headers).
 #
 # Second gate, in Guacamole: POSTGRESQL_USER_REQUIRED, and the database has
-# exactly one user, the owner (guacamole-db.yaml), with no usable password and
+# exactly one user, the owner (pond-db.yaml), with no usable password and
 # no admin rights. There is no guacadmin and no local login that works.
 #
 # Images are upstream, pinned by tag and digest (bump both together, and the
-# GUAC_VERSION in guacamole-db.yaml), pulled on first use.
+# GUACAMOLE_VERSION in pond-db.yaml), pulled on first use.
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: guacamole
+  name: pond
   annotations:
     # The script has shell variables, not Flux ${VARS}; the e-mail is set below.
     kustomize.toolkit.fluxcd.io/substitute: disabled
@@ -51,11 +53,32 @@ data:
       echo "800-listen-on-loopback: Tomcat's 8080 connector is not on 127.0.0.1; not starting" >&2
       exit 1
     fi
+  # The page title (and every other place the UI shows APP.NAME) says Pond,
+  # not Apache Guacamole: a translations-only extension, written at every
+  # start into the GUACAMOLE_HOME that 100-generate-guacamole-home.sh just
+  # made under /tmp. Extension strings are merged over the built-in ones
+  # (LanguageResourceService); only English is overridden, so a browser set
+  # to another language Guacamole ships still shows "Apache Guacamole".
+  # `jar` is the image's JDK's (tomcat:9-jdk21). Cosmetic, so a failure is
+  # logged and Guacamole starts anyway (the entrypoint runs under bash -e;
+  # a function called on the left of || doesn't trip it).
+  810-pond-title.sh: |
+    pond_title() {
+      local dir
+      dir=$(mktemp -d /tmp/pond-title.XXXXXXXXXX) || return 1
+      mkdir "$dir/translations" || return 1
+      printf '%s\n' '{"guacamoleVersion": "*", "name": "Pond title", "namespace": "pond-title", "translations": ["translations/en.json"]}' \
+        > "$dir/guac-manifest.json" || return 1
+      printf '%s\n' '{"APP": {"NAME": "Pond"}}' > "$dir/translations/en.json" || return 1
+      jar --create --file "$GUACAMOLE_HOME/extensions/pond-title.jar" -C "$dir" . || return 1
+      rm -rf "$dir"
+    }
+    pond_title || echo "810-pond-title: no Pond title extension; the page says Apache Guacamole" >&2
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: guacamole-owner
+  name: pond-owner
 data:
   # oauth2-proxy's authenticated-emails-file: the owner and nobody else
   # (compared case-insensitively).
@@ -64,14 +87,14 @@ data:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: guacd
+  name: pond-guacd
 spec:
   replicas: 1
   selector:
-    matchLabels: { app: guacd }
+    matchLabels: { app: pond-guacd }
   template:
     metadata:
-      labels: { app: guacd }
+      labels: { app: pond-guacd }
     spec:
       # On the Wyse: VNC to the desktops leaves the cluster SNATed to the
       # Wyse's LAN address, the one address their firewalls let in.
@@ -115,28 +138,30 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: guacd
+  name: pond-guacd
 spec:
-  selector: { app: guacd }
+  selector: { app: pond-guacd }
   ports: [{ name: guacd, port: 4822, targetPort: guacd }]
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: guacamole
+  name: pond
 spec:
   # One: the oauth2-proxy session cookie is self-contained, but Guacamole's
   # sessions live in the one JVM.
   replicas: 1
   selector:
-    matchLabels: { app: guacamole }
+    matchLabels: { app: pond }
   template:
     metadata:
-      labels: { app: guacamole }
+      labels: { app: pond }
     spec:
       nodeSelector: { kubernetes.io/hostname: wyse }
-      # A Service named guacd would inject GUACD_PORT=tcp://..., which the
-      # image reads as the guacd-port property.
+      # Service links off: a Service named guacd would inject
+      # GUACD_PORT=tcp://..., which the image reads as the guacd-port
+      # property. Ours is pond-guacd (POND_GUACD_*, unread), but the
+      # environment should hold only what is written here.
       enableServiceLinks: false
       automountServiceAccountToken: false
       securityContext:
@@ -154,17 +179,17 @@ spec:
           # any host from the UI) or RECORDING_.
           env:
             - { name: WEBAPP_CONTEXT, value: ROOT } # served at /
-            - { name: GUACD_HOSTNAME, value: guacd }
+            - { name: GUACD_HOSTNAME, value: pond-guacd }
             - { name: GUACD_PORT, value: "4822" }
             - { name: HTTP_AUTH_HEADER, value: X-Forwarded-Email }
             - { name: POSTGRESQL_HOSTNAME, value: postgres }
             - { name: POSTGRESQL_PORT, value: "5432" }
             - name: POSTGRESQL_DATABASE
-              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_NAME } }
+              valueFrom: { secretKeyRef: { name: db-credentials, key: POND_DB_NAME } }
             - name: POSTGRESQL_USERNAME
-              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_USER } }
+              valueFrom: { secretKeyRef: { name: db-credentials, key: POND_DB_USER } }
             - name: POSTGRESQL_PASSWORD
-              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_PASSWORD } }
+              valueFrom: { secretKeyRef: { name: db-credentials, key: POND_DB_PASSWORD } }
             # Only users that exist in the database (the owner) get in, and no
             # account is ever made for anyone else.
             - { name: POSTGRESQL_USER_REQUIRED, value: "true" }
@@ -198,6 +223,7 @@ spec:
             # and the extension jars are all made under /tmp at every start.
             - { name: tmp, mountPath: /tmp }
             - { name: scripts, mountPath: /opt/guacamole/entrypoint.d/800-listen-on-loopback.sh, subPath: 800-listen-on-loopback.sh, readOnly: true }
+            - { name: scripts, mountPath: /opt/guacamole/entrypoint.d/810-pond-title.sh, subPath: 810-pond-title.sh, readOnly: true }
           securityContext:
             runAsUser: 1001
             runAsGroup: 1001
@@ -216,14 +242,14 @@ spec:
             - { name: OAUTH2_PROXY_UPSTREAMS, value: "http://127.0.0.1:8080/" }
             - { name: OAUTH2_PROXY_PROVIDER, value: keycloak-oidc }
             - { name: OAUTH2_PROXY_OIDC_ISSUER_URL, value: "https://auth.${SITE_HOST}/realms/vishnefske" }
-            - { name: OAUTH2_PROXY_CLIENT_ID, value: guacamole }
-            - { name: OAUTH2_PROXY_REDIRECT_URL, value: "https://guac.${SITE_HOST}/oauth2/callback" }
+            - { name: OAUTH2_PROXY_CLIENT_ID, value: pond }
+            - { name: OAUTH2_PROXY_REDIRECT_URL, value: "https://pond.${SITE_HOST}/oauth2/callback" }
             - { name: OAUTH2_PROXY_CODE_CHALLENGE_METHOD, value: S256 }
-            # Who may in: the client role guacamole:owner (from the access
+            # Who may in: the client role pond:owner (from the access
             # token, re-checked on every request and refresh) and the owner's
             # e-mail, which must be verified.
-            - { name: OAUTH2_PROXY_ALLOWED_ROLES, value: "guacamole:owner" }
-            - { name: OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE, value: /etc/guacamole-owner/emails }
+            - { name: OAUTH2_PROXY_ALLOWED_ROLES, value: "pond:owner" }
+            - { name: OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE, value: /etc/pond-owner/emails }
             - { name: OAUTH2_PROXY_INSECURE_OIDC_ALLOW_UNVERIFIED_EMAIL, value: "false" }
             - { name: OAUTH2_PROXY_SKIP_PROVIDER_BUTTON, value: "true" }
             # Upstream gets X-Forwarded-Email (and -User, -Groups); copies
@@ -238,7 +264,7 @@ spec:
             - { name: OAUTH2_PROXY_TRUSTED_PROXY_IPS, value: "10.42.0.0/16" }
             # Where /oauth2/sign_out?rd= may send the browser: Keycloak's logout.
             - { name: OAUTH2_PROXY_WHITELIST_DOMAINS, value: "auth.${SITE_HOST}" }
-            - { name: OAUTH2_PROXY_COOKIE_NAME, value: __Host-guacamole }
+            - { name: OAUTH2_PROXY_COOKIE_NAME, value: __Host-pond }
             - { name: OAUTH2_PROXY_COOKIE_SECURE, value: "true" }
             - { name: OAUTH2_PROXY_COOKIE_SAMESITE, value: lax }
             # The session lives as long as the access token, refreshed with
@@ -253,9 +279,9 @@ spec:
             # tunnel URL carries its session token (?token=...).
             - { name: OAUTH2_PROXY_REQUEST_LOGGING_FORMAT, value: "{{.Client}} - {{.RequestID}} - {{.Username}} [{{.Timestamp}}] {{.Host}} {{.RequestMethod}} {{.Upstream}} {{.Protocol}} {{.UserAgent}} {{.StatusCode}} {{.ResponseSize}} {{.RequestDuration}}" }
             - name: OAUTH2_PROXY_CLIENT_SECRET
-              valueFrom: { secretKeyRef: { name: guacamole, key: OIDC_CLIENT_SECRET } }
+              valueFrom: { secretKeyRef: { name: pond, key: OIDC_CLIENT_SECRET } }
             - name: OAUTH2_PROXY_COOKIE_SECRET
-              valueFrom: { secretKeyRef: { name: guacamole, key: COOKIE_SECRET } }
+              valueFrom: { secretKeyRef: { name: pond, key: COOKIE_SECRET } }
           ports: [{ name: http, containerPort: 4180 }]
           readinessProbe:
             httpGet: { path: /ready, port: http }
@@ -263,7 +289,7 @@ spec:
             httpGet: { path: /ping, port: http }
             periodSeconds: 30
           volumeMounts:
-            - { name: owner, mountPath: /etc/guacamole-owner, readOnly: true }
+            - { name: owner, mountPath: /etc/pond-owner, readOnly: true }
           securityContext:
             runAsUser: 65532
             runAsGroup: 65532
@@ -277,16 +303,16 @@ spec:
         - name: tmp
           emptyDir: { sizeLimit: 256Mi }
         - name: scripts
-          configMap: { name: guacamole }
+          configMap: { name: pond }
         - name: owner
-          configMap: { name: guacamole-owner }
+          configMap: { name: pond-owner }
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: guacamole
+  name: pond
 spec:
-  selector: { app: guacamole }
+  selector: { app: pond }
   # oauth2-proxy; Guacamole itself has no port on the pod network.
   ports: [{ name: http, port: 80, targetPort: http }]
 ---
@@ -299,14 +325,14 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: guacd
+  name: pond-guacd
 spec:
   podSelector:
-    matchLabels: { app: guacd }
+    matchLabels: { app: pond-guacd }
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
-        - podSelector: { matchLabels: { app: guacamole } }
+        - podSelector: { matchLabels: { app: pond } }
       ports: [{ port: 4822, protocol: TCP }]
   egress:
     - to:
@@ -327,10 +353,10 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: guacamole
+  name: pond
 spec:
   podSelector:
-    matchLabels: { app: guacamole }
+    matchLabels: { app: pond }
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -344,7 +370,7 @@ spec:
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
-  name: guacamole-headers
+  name: pond-headers
 spec:
   headers:
     stsSeconds: 31536000
@@ -362,7 +388,7 @@ spec:
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
-  name: guacamole-limit
+  name: pond-limit
 spec:
   rateLimit: { average: 50, burst: 200 }
 ---
@@ -371,7 +397,7 @@ spec:
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
-  name: guacamole-inflight
+  name: pond-inflight
 spec:
   inFlightReq:
     amount: 10
@@ -384,51 +410,51 @@ spec:
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
-  name: guacamole-login-limit
+  name: pond-login-limit
 spec:
   rateLimit: { average: 20, period: 1m, burst: 20 }
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: guacamole
+  name: pond
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt
-    traefik.ingress.kubernetes.io/router.middlewares: vishnefske-guacamole-headers@kubernetescrd,vishnefske-guacamole-inflight@kubernetescrd,vishnefske-guacamole-limit@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: vishnefske-pond-headers@kubernetescrd,vishnefske-pond-inflight@kubernetescrd,vishnefske-pond-limit@kubernetescrd
     # HTTPS only; http still redirects (see the admin Ingress in admin.yaml).
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
 spec:
   ingressClassName: traefik
   tls:
-    - hosts: ["guac.${SITE_HOST}"]
-      secretName: guacamole-tls
+    - hosts: ["pond.${SITE_HOST}"]
+      secretName: pond-tls
   rules:
-    - host: "guac.${SITE_HOST}"
+    - host: "pond.${SITE_HOST}"
       http:
         paths:
           - path: /
             pathType: Prefix
-            backend: { service: { name: guacamole, port: { name: http } } }
+            backend: { service: { name: pond, port: { name: http } } }
 ---
 # /oauth2/ with the stricter limit. Its rule is longer than the one above, so
 # Traefik prefers it for these paths.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: guacamole-login
+  name: pond-login
   annotations:
-    # No cert-manager annotation: the cert Secret guacamole-tls belongs to Ingress "guacamole".
-    traefik.ingress.kubernetes.io/router.middlewares: vishnefske-guacamole-headers@kubernetescrd,vishnefske-guacamole-login-limit@kubernetescrd
+    # No cert-manager annotation: the cert Secret pond-tls belongs to Ingress "pond".
+    traefik.ingress.kubernetes.io/router.middlewares: vishnefske-pond-headers@kubernetescrd,vishnefske-pond-login-limit@kubernetescrd
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
 spec:
   ingressClassName: traefik
   tls:
-    - hosts: ["guac.${SITE_HOST}"]
-      secretName: guacamole-tls
+    - hosts: ["pond.${SITE_HOST}"]
+      secretName: pond-tls
   rules:
-    - host: "guac.${SITE_HOST}"
+    - host: "pond.${SITE_HOST}"
       http:
         paths:
           - path: /oauth2/
             pathType: Prefix
-            backend: { service: { name: guacamole, port: { name: http } } }
+            backend: { service: { name: pond, port: { name: http } } }

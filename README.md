@@ -107,13 +107,13 @@ through cert-manager, and Traefik routes by host. Manifests are in
 | `timer` | Pomodoro timer | Keycloak (client `pomodoro`), owner only; anyone can watch | `pomodoro.yaml` |
 | `fbot` | the factorio-bot's live run as an HLS stream, proxied from the bot host (192.168.1.148:8097, outside the cluster, hand-set endpoint) | Keycloak (client `fbot-stream`), owner only; nothing is public | `fbot-stream.yaml`, `fbot-stream-secrets.yaml`, `fbot-stream/` |
 | `admin` | middleware admin console: NATS channels, mTLS certificate requests and board enrolment | Keycloak (client `admin`), owner only | `admin.yaml` |
-| `guac` | Apache Guacamole: the owner's LAN desktops (VNC) in the browser, for the phone; guacd and Guacamole on the Wyse | Keycloak through oauth2-proxy (client `guacamole`, code flow + PKCE), owner only (role `guacamole:owner`); nothing of Guacamole is reachable before that | `guacamole.yaml`, `guacamole-secrets.yaml`, `guacamole-db.yaml`, [GUACAMOLE.md](apps/vishnefske/GUACAMOLE.md) |
+| `pond` | Pond, which is Apache Guacamole: the owner's LAN desktops (VNC) in the browser, for the phone; guacd and Guacamole on the Wyse | Keycloak through oauth2-proxy (client `pond`, code flow + PKCE), owner only (role `pond:owner`); nothing of Pond is reachable before that | `pond.yaml`, `pond-secrets.yaml`, `pond-db.yaml`, [POND.md](apps/vishnefske/POND.md) |
 | `grafana` | Grafana, with the pub/sub dashboard (`grafana/pubsub.json`) | Keycloak (client `grafana`), owner only | `monitoring.yaml` |
 | `nats` | NATS over websocket, for browsers | NATS's own config (`nats-config` Secret) | `nats.yaml` |
 | `pubsub` | edge pub/sub: NATS over mutual TLS (TLS passthrough, `:443`) | client certificate from the edge CA | `pubsub.yaml`, [PUBSUB.md](apps/vishnefske/PUBSUB.md) |
 
 In-cluster only: PostgreSQL (`postgres.yaml`, one server for Keycloak,
-Gitea and Guacamole; it also creates a database for Gerrit, which keeps its data
+Gitea and Pond; it also creates a database for Gerrit, which keeps its data
 in NoteDb instead) and Prometheus (`monitoring.yaml`, scrapes the admin
 console's `/metrics` through its Service with a bearer token).
 
@@ -182,7 +182,7 @@ nodes by the same route.
 
 Upstream images are pinned by tag (some also by digest) and pulled on first
 use (`imagePullPolicy: IfNotPresent`): Prometheus and Grafana from Docker Hub;
-Guacamole and guacd (Docker Hub) and oauth2-proxy (quay.io), by digest;
+Pond's Guacamole and guacd (Docker Hub) and oauth2-proxy (quay.io), by digest;
 the `admin-secrets` Job's image pinned by digest; and, with `admin-tpm/`,
 `squat/generic-device-plugin`.
 
@@ -222,7 +222,7 @@ The router forwards 80/443 to the APU2. Traefik runs on both nodes with
 node behind an `internalTrafficPolicy: Local` Service, so the site keeps
 being served by the APU2 alone while the Wyse (control plane) is down.
 PostgreSQL, Keycloak, Gitea, Gerrit, NATS and the edge pub/sub are pinned to the Wyse (RAM).
-Guacamole and guacd are pinned to the Wyse too, so VNC reaches the desktops
+Pond (Guacamole and guacd) is pinned to the Wyse too, so VNC reaches the desktops
 from the Wyse's LAN address, the one their firewalls allow. The admin console, Pomodoro, aluda, Prometheus and
 Grafana are not pinned. With `admin-tpm/` enabled, the admin console is
 pinned to the Wyse too, because the TPM is there.

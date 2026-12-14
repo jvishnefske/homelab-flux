@@ -11,8 +11,8 @@
 #   updates-dictionary     its `<user>:<password>` lines, one per Zenoh user
 #   updates-server.cred    mw-updates' own line of that dictionary
 #   vishnefske-realm.json  Keycloak realm to import (optional, no users)
-#   guacamole-connections.json  Guacamole's VNC connections (optional; see
-#                          apps/vishnefske/GUACAMOLE.md, never committed)
+#   pond-connections.json  Pond's VNC connections (optional; see
+#                          apps/vishnefske/POND.md, never committed)
 #
 # Overrides: SECRETS_DIR / KUBECONFIG env vars, or -e secrets_dir=… -e kubeconfig=…;
 # -e restart=false to skip rollout restarts and Job reruns; -e show_secrets=true
@@ -64,13 +64,13 @@
           GERRIT_DB_NAME: GERRIT_DB_NAME
           GERRIT_DB_USER: GERRIT_DB_USER
           GERRIT_DB_PASSWORD: GERRIT_DB_PASSWORD
-          # Created by the guacamole-db Job, not by postgres's DATABASES list
-          # (apps/vishnefske/guacamole-db.yaml says why).
-          GUACAMOLE_DB_NAME: GUACAMOLE_DB_NAME
-          GUACAMOLE_DB_USER: GUACAMOLE_DB_USER
-          GUACAMOLE_DB_PASSWORD: GUACAMOLE_DB_PASSWORD
-        restarts: [postgres, keycloak, gitea, guacamole]
-        reruns: [guacamole-db]
+          # Created by the pond-db Job, not by postgres's DATABASES list
+          # (apps/vishnefske/pond-db.yaml says why).
+          POND_DB_NAME: POND_DB_NAME
+          POND_DB_USER: POND_DB_USER
+          POND_DB_PASSWORD: POND_DB_PASSWORD
+        restarts: [postgres, keycloak, gitea, pond]
+        reruns: [pond-db]
       - name: keycloak
         env:
           KC_BOOTSTRAP_ADMIN_USERNAME: KC_BOOTSTRAP_ADMIN_USERNAME
@@ -111,15 +111,15 @@
           GF_SECURITY_ADMIN_PASSWORD: GRAFANA_ADMIN_PASSWORD
           GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: OIDC_GRAFANA_SECRET
         restarts: [grafana]
-      # Secret guacamole (Keycloak client secret, oauth2-proxy cookie key):
-      # made in the cluster by the guacamole-secrets Job, not here.
-      # Guacamole's connections, read by the guacamole-db Job: host, port and
+      # Secret pond (Keycloak client secret, oauth2-proxy cookie key):
+      # made in the cluster by the pond-secrets Job, not here.
+      # Pond's connections, read by the pond-db Job: host, port and
       # VNC password per desktop. Optional; the Job leaves connections alone
       # while the Secret doesn't exist.
-      - name: guacamole-connections
-        if_file: guacamole-connections.json
-        files: { guacamole-connections.json: guacamole-connections.json }
-        reruns: [guacamole-db]
+      - name: pond-connections
+        if_file: pond-connections.json
+        files: { pond-connections.json: pond-connections.json }
+        reruns: [pond-db]
 
     # Owned by `sudo edge-ca` on the Wyse: only verified here, never written.
     external_secrets:

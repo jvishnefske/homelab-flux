@@ -11,10 +11,10 @@ resources:
   # The proxy's script as a ConfigMap (its own kustomization, so that it keeps its hash).
   - fbot-stream
   - aluda.yaml
-  # Remote desktops in the browser (GUACAMOLE.md).
-  - guacamole.yaml
-  - guacamole-secrets.yaml
-  - guacamole-db.yaml
+  # Pond: remote desktops in the browser (Apache Guacamole; POND.md).
+  - pond.yaml
+  - pond-secrets.yaml
+  - pond-db.yaml
   - postgres.yaml
   - keycloak.yaml
   - gitea.yaml
