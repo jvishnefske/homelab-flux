@@ -1,13 +1,14 @@
-# Guacamole's database, its one user and its connections, made in the cluster
-# by the guacamole-db Job. It runs once per spec change and is idempotent;
-# `just guacamole-db` runs it again (after changing the connections file).
+# Pond's database (Guacamole's schema), its one user and its connections,
+# made in the cluster by the pond-db Job. It runs once per spec change and
+# is idempotent; `just pond-db` runs it again (after changing the
+# connections file).
 #
-#   role + database  GUACAMOLE_DB_{NAME,USER,PASSWORD} from Secret
+#   role + database  POND_DB_{NAME,USER,PASSWORD} from Secret
 #                    db-credentials, created as the PostgreSQL superuser with
 #                    the same SQL the postgres image's entrypoint uses for
 #                    keycloak/gitea/gerrit. Not through postgres.yaml's
 #                    DATABASES list: that entrypoint runs under `set -u`, so a
-#                    db-credentials without the GUACAMOLE_* keys would
+#                    db-credentials without the POND_DB_* keys would
 #                    crash-loop the one PostgreSQL that Keycloak and Gitea
 #                    share. Here a missing key only holds this Job's pod in
 #                    CreateContainerConfigError until the playbook adds it.
@@ -16,10 +17,10 @@
 #                    database. NOT 002-create-admin-user.sql: that one makes
 #                    the well-known guacadmin/guacadmin administrator. The
 #                    Guacamole version the schema belongs to is kept in table
-#                    homelab_schema; a different GUAC_VERSION fails this Job
-#                    loudly. It does not stop the web app: a bumped image runs
+#                    homelab_schema; a different GUACAMOLE_VERSION fails this
+#                    Job loudly. It does not stop the web app: a bumped image runs
 #                    on the old schema until its upgrade SQL is applied
-#                    (GUACAMOLE.md, "Upgrading").
+#                    (POND.md, "Upgrading").
 #   users            exactly one: the owner, ${POMODORO_OWNER_EMAIL}, lower-
 #                    cased (the header extension lower-cases what it reads).
 #                    Every other USER row is deleted on every run, guacadmin
@@ -34,8 +35,8 @@
 #                    owner can use the connections below and administer
 #                    nothing, so nobody can add a user with a password from
 #                    the UI either.
-#   connections      from Secret guacamole-connections (key
-#                    guacamole-connections.json, made by ansible/cluster.yml
+#   connections      from Secret pond-connections (key
+#                    pond-connections.json, made by ansible/cluster.yml
 #                    from the private secrets directory), when it exists. The
 #                    file is the whole truth: connections it does not name are
 #                    deleted, parameters are replaced, and the owner gets READ
@@ -49,7 +50,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: guacamole-db
+  name: pond-db
   annotations:
     # Shell and psql variables below, not Flux ${VARS} (they come in as env).
     kustomize.toolkit.fluxcd.io/substitute: disabled
@@ -60,18 +61,18 @@ data:
     export PGHOST=${PGHOST:-postgres} PGPORT=${PGPORT:-5432} PGCONNECT_TIMEOUT=5
     here=$(dirname "$0")
     schema=${SCHEMA:-/schema/001-create-schema.sql}
-    conns=${CONNECTIONS:-/connections/guacamole-connections.json}
+    conns=${CONNECTIONS:-/connections/pond-connections.json}
     owner=${OWNER_EMAIL,,}
     [ -n "$owner" ] || { echo "OWNER_EMAIL is empty (cluster-vars POMODORO_OWNER_EMAIL)" >&2; exit 1; }
     hex32() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
     # Passwords reach psql through PGPASSWORD / \getenv, never argv.
     su() { PGPASSWORD=$POSTGRES_PASSWORD psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse -v SHOW_CONTEXT=never -U "$POSTGRES_USER" -d postgres "$@"; }
-    g() { PGPASSWORD=$GUACAMOLE_DB_PASSWORD psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse -v SHOW_CONTEXT=never -U "$GUACAMOLE_DB_USER" -d "$GUACAMOLE_DB_NAME" "$@"; }
+    g() { PGPASSWORD=$POND_DB_PASSWORD psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse -v SHOW_CONTEXT=never -U "$POND_DB_USER" -d "$POND_DB_NAME" "$@"; }
 
     until su -tAc 'SELECT 1' >/dev/null 2>&1; do echo "waiting for postgres"; sleep 5; done
 
     # --- role and database (postgres-entrypoint.sh's SQL)
-    DB_PW=$GUACAMOLE_DB_PASSWORD su -v db="$GUACAMOLE_DB_NAME" -v usr="$GUACAMOLE_DB_USER" <<'SQL'
+    DB_PW=$POND_DB_PASSWORD su -v db="$POND_DB_NAME" -v usr="$POND_DB_USER" <<'SQL'
     \getenv pw DB_PW
     SELECT format('CREATE ROLE %I LOGIN', :'usr')
       WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'usr')\gexec
@@ -79,19 +80,19 @@ data:
     SELECT format('CREATE DATABASE %I OWNER %I', :'db', :'usr')
       WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db')\gexec
     SQL
-    echo "database $GUACAMOLE_DB_NAME, owner $GUACAMOLE_DB_USER"
+    echo "database $POND_DB_NAME, owner $POND_DB_USER"
 
     # --- schema, once
     if [ "$(g -tAc "SELECT to_regclass('public.guacamole_entity') IS NOT NULL")" = f ]; then
       g -1 -f "$schema" \
         -c 'CREATE TABLE homelab_schema (version text NOT NULL)' \
-        -c "INSERT INTO homelab_schema VALUES ('$GUAC_VERSION')"
-      echo "schema created for Guacamole $GUAC_VERSION (no guacadmin)"
+        -c "INSERT INTO homelab_schema VALUES ('$GUACAMOLE_VERSION')"
+      echo "schema created for Guacamole $GUACAMOLE_VERSION (no guacadmin)"
     fi
     have=$(g -tAc "SELECT version FROM homelab_schema" 2>/dev/null || true)
-    if [ "$have" != "$GUAC_VERSION" ]; then
-      echo "the schema is for Guacamole '${have:-unknown}', the image is $GUAC_VERSION:" \
-        "apply the image's upgrade SQL first (GUACAMOLE.md, Upgrading)" >&2
+    if [ "$have" != "$GUACAMOLE_VERSION" ]; then
+      echo "the schema is for Guacamole '${have:-unknown}', the image is $GUACAMOLE_VERSION:" \
+        "apply the image's upgrade SQL first (POND.md, Upgrading)" >&2
       exit 1
     fi
 
@@ -126,13 +127,13 @@ data:
 
     # --- connections
     if [ ! -f "$conns" ]; then
-      echo "no Secret guacamole-connections: connections left as they are"
+      echo "no Secret pond-connections: connections left as they are"
     else
       # The file goes in on stdin (\copy ... FROM pstdin), never into SQL text.
       g -tA -v owner="$owner" -f "$here/sync.sql" < "$conns"
     fi
   sync.sql: |
-    -- Connections from guacamole-connections.json (on stdin), see the header.
+    -- Connections from pond-connections.json (on stdin), see the header.
     BEGIN;
     CREATE TEMP TABLE raw (n serial, line text) ON COMMIT DROP;
     -- One row per line; \x01 and \x02 never occur in JSON text, so nothing
@@ -156,13 +157,13 @@ data:
     DO $$
     BEGIN
       IF EXISTS (SELECT FROM want WHERE coalesce(name, '') = '' OR coalesce(params->>'hostname', '') = '') THEN
-        RAISE EXCEPTION 'guacamole-connections.json: every connection needs a name and a hostname';
+        RAISE EXCEPTION 'pond-connections.json: every connection needs a name and a hostname';
       END IF;
       IF EXISTS (SELECT FROM want GROUP BY name HAVING count(*) > 1) THEN
-        RAISE EXCEPTION 'guacamole-connections.json: connection names must be unique';
+        RAISE EXCEPTION 'pond-connections.json: connection names must be unique';
       END IF;
       IF EXISTS (SELECT FROM want WHERE protocol <> 'vnc') THEN
-        RAISE EXCEPTION 'guacamole-connections.json: only protocol vnc (guacd may only reach VNC ports)';
+        RAISE EXCEPTION 'pond-connections.json: only protocol vnc (guacd may only reach VNC ports)';
       END IF;
     END $$;
     -- The file is the whole truth: no groups, nothing it does not name, no
@@ -196,7 +197,7 @@ data:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: guacamole-db
+  name: pond-db
   annotations:
     # Jobs are immutable; let Flux replace it when the spec changes.
     kustomize.toolkit.fluxcd.io/force: enabled
@@ -245,19 +246,19 @@ spec:
           command: [bash, /scripts/db.sh]
           env:
             - { name: HOME, value: /tmp }
-            # The image tag above and in guacamole.yaml; bump all three together.
-            - { name: GUAC_VERSION, value: "1.6.0" }
+            # The image tag above and in pond.yaml; bump all three together.
+            - { name: GUACAMOLE_VERSION, value: "1.6.0" }
             - { name: OWNER_EMAIL, value: "${POMODORO_OWNER_EMAIL}" }
             - name: POSTGRES_USER
               valueFrom: { secretKeyRef: { name: db-credentials, key: POSTGRES_USER } }
             - name: POSTGRES_PASSWORD
               valueFrom: { secretKeyRef: { name: db-credentials, key: POSTGRES_PASSWORD } }
-            - name: GUACAMOLE_DB_NAME
-              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_NAME } }
-            - name: GUACAMOLE_DB_USER
-              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_USER } }
-            - name: GUACAMOLE_DB_PASSWORD
-              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_PASSWORD } }
+            - name: POND_DB_NAME
+              valueFrom: { secretKeyRef: { name: db-credentials, key: POND_DB_NAME } }
+            - name: POND_DB_USER
+              valueFrom: { secretKeyRef: { name: db-credentials, key: POND_DB_USER } }
+            - name: POND_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: db-credentials, key: POND_DB_PASSWORD } }
           volumeMounts:
             - { name: scripts, mountPath: /scripts, readOnly: true }
             - { name: schema, mountPath: /schema, readOnly: true }
@@ -274,10 +275,10 @@ spec:
             limits: { memory: 128Mi }
       volumes:
         - name: scripts
-          configMap: { name: guacamole-db }
+          configMap: { name: pond-db }
         - name: schema
           emptyDir: { sizeLimit: 1Mi }
         - name: connections
-          secret: { secretName: guacamole-connections, optional: true, defaultMode: 0440 }
+          secret: { secretName: pond-connections, optional: true, defaultMode: 0440 }
         - name: tmp
           emptyDir: { medium: Memory, sizeLimit: 1Mi }

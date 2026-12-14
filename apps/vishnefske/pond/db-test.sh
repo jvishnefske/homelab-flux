@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The guacamole-db Job's script (guacamole-db.yaml: db.sh and sync.sql),
+# The pond-db Job's script (pond-db.yaml: db.sh and sync.sql),
 # run for real against a throwaway PostgreSQL and Guacamole 1.6.0's own
 # schema: the owner is the only user and has no usable password and no
 # admin rights, guacadmin and any other user go, the connections file is the
@@ -7,10 +7,10 @@
 # and a schema/image version mismatch stops the Job.
 #
 # Needs initdb, pg_ctl, psql (PostgreSQL 17, the major of vishnefske/postgres)
-# and curl on PATH. `just guacamole-db-test`; CI job `guacamole-db`.
+# and curl on PATH. `just pond-db-test`; CI job `pond-db`.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-manifest="$here/../guacamole-db.yaml"
+manifest="$here/../pond-db.yaml"
 schema_url=https://raw.githubusercontent.com/apache/guacamole-client/1.6.0/extensions/guacamole-auth-jdbc/modules/guacamole-auth-jdbc-postgresql/schema/001-create-schema.sql
 schema_sha=7c9dd608b92274bda78823471116366ede7e8450d9783476e461b0347f59e159
 
@@ -33,7 +33,8 @@ never() { # never NAME COMMAND...: ok when the command fails
   if "$@"; then bad "$name"; else ok "$name"; fi
 }
 check() { # check NAME EXPECTED ACTUAL
-  if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2], got [$3]"; fi
+  local name=$1 expected=$2 actual=$3
+  if [[ "$expected" == "$actual" ]]; then ok "$name"; else bad "$name: expected [$expected], got [$actual]"; fi
 }
 
 # The two ConfigMap keys, as the Job mounts them (a block scalar indented 4).
@@ -43,7 +44,7 @@ for key in db.sh sync.sql; do
     $0 == key { on = 1; next }
     on && /^ {0,3}[^ ]/ { exit }
     on { sub(/^    /, ""); print }' "$manifest" > "$work/scripts/$key"
-  [ -s "$work/scripts/$key" ] || { echo "no $key in $manifest" >&2; exit 1; }
+  [[ -s "$work/scripts/$key" ]] || { echo "no $key in $manifest" >&2; exit 1; }
 done
 
 curl --proto =https -fsSL "$schema_url" -o "$work/001-create-schema.sql"
@@ -58,19 +59,19 @@ pg_ctl -D "$work/pg" -w -l "$work/pg.log" \
 
 export PGHOST="$work/sock" SCHEMA="$work/001-create-schema.sql"
 export POSTGRES_USER=super POSTGRES_PASSWORD=supersecret
-export GUACAMOLE_DB_NAME=guacamole GUACAMOLE_DB_USER=guacamole GUACAMOLE_DB_PASSWORD="g'pw\"x"
-export GUAC_VERSION=1.6.0 OWNER_EMAIL=Owner@Example.ORG
+export POND_DB_NAME=pond POND_DB_USER=pond POND_DB_PASSWORD="g'pw\"x"
+export GUACAMOLE_VERSION=1.6.0 OWNER_EMAIL=Owner@Example.ORG
 export CONNECTIONS="$work/none.json"
 owner=owner@example.org
 
 job() { bash "$work/scripts/db.sh" > "$work/out" 2>&1; }
-q() { PGPASSWORD=supersecret psql -X -qtA -v ON_ERROR_STOP=1 -U super -d guacamole -c "$1"; }
+q() { local sql=$1; PGPASSWORD=supersecret psql -X -qtA -v ON_ERROR_STOP=1 -U super -d pond -c "$sql"; }
 
 # --- first run: database, schema, the owner
 if job; then ok "first run"; else bad "first run"; cat "$work/out"; exit 1; fi
 check "schema version recorded" 1.6.0 "$(q 'SELECT version FROM homelab_schema')"
-check "database owned by its role" guacamole \
-  "$(q "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'guacamole'")"
+check "database owned by its role" pond \
+  "$(q "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'pond'")"
 check "exactly one user, the owner lower-cased" "$owner" \
   "$(q "SELECT string_agg(name, ',') FROM guacamole_entity WHERE type = 'USER'")"
 check "no guacadmin" 0 "$(q "SELECT count(*) FROM guacamole_entity WHERE name = 'guacadmin'")"
@@ -78,7 +79,7 @@ check "owner has no system permission" 0 "$(q 'SELECT count(*) FROM guacamole_sy
 check "owner may READ itself and nothing more" READ \
   "$(q "SELECT string_agg(permission::text, ',') FROM guacamole_user_permission")"
 check "the role can log in with its password" 1 \
-  "$(PGPASSWORD="$GUACAMOLE_DB_PASSWORD" psql -X -qtA -U guacamole -d guacamole -c 'SELECT 1')"
+  "$(PGPASSWORD="$POND_DB_PASSWORD" psql -X -qtA -U pond -d pond -c 'SELECT 1')"
 h1=$(q "SELECT encode(password_hash, 'hex') FROM guacamole_user")
 check "password hash is 32 random bytes" 64 "${#h1}"
 # Guacamole's check is SHA-256(password || HEX(salt)); the empty password and
@@ -86,7 +87,7 @@ check "password hash is 32 random bytes" 64 "${#h1}"
 for pw in '' guacadmin; do
   check "password '$pw' does not log in" f "$(q "SELECT password_hash = sha256(convert_to('$pw' || upper(encode(password_salt, 'hex')), 'UTF8')) FROM guacamole_user")"
 done
-holds "no connections file: said so" grep -q 'no Secret guacamole-connections' "$work/out"
+holds "no connections file: said so" grep -q 'no Secret pond-connections' "$work/out"
 
 # --- someone added guacadmin (002-create-admin-user.sql), another user and
 # made the owner an administrator: the next run undoes all of it.
@@ -123,7 +124,10 @@ if job; then ok "connections run"; else bad "connections run"; cat "$work/out"; 
 holds "names logged" grep -q '^connections: lab, office$' "$work/out"
 never "no password logged" grep -qF -e "$pw1" -e two "$work/out"
 check "two connections" "lab,office" "$(q "SELECT string_agg(connection_name, ',' ORDER BY connection_name) FROM guacamole_connection")"
-p() { q "SELECT parameter_value FROM guacamole_connection_parameter p JOIN guacamole_connection c USING (connection_id) WHERE c.connection_name = '$1' AND p.parameter_name = '$2'"; }
+p() { # p CONNECTION PARAMETER
+  local connection=$1 parameter=$2
+  q "SELECT parameter_value FROM guacamole_connection_parameter p JOIN guacamole_connection c USING (connection_id) WHERE c.connection_name = '$connection' AND p.parameter_name = '$parameter'"
+}
 check "password stored exactly" "$pw1" "$(p office password)"
 check "port given" 5900 "$(p office port)"
 check "port defaults to 5900" 5900 "$(p lab port)"
@@ -180,8 +184,8 @@ holds "empty list run" job
 check "no connections" 0 "$(q 'SELECT count(*) FROM guacamole_connection')"
 
 # --- another image version: stop, change nothing
-if GUAC_VERSION=1.6.1 job; then bad "version mismatch accepted"; else ok "version mismatch refused"; fi
+if GUACAMOLE_VERSION=1.6.1 job; then bad "version mismatch accepted"; else ok "version mismatch refused"; fi
 holds "mismatch explains itself" grep -q "apply the image's upgrade SQL" "$work/out"
 
 echo "$fails failure(s)"
-[ "$fails" -eq 0 ]
+[[ "$fails" -eq 0 ]]

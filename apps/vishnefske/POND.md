@@ -1,22 +1,30 @@
-# Guacamole at `guac.<SITE_HOST>`: the desktops from a phone
+# Pond at `pond.<SITE_HOST>`: the desktops from a phone
 
-[Apache Guacamole](https://guacamole.apache.org/) 1.6.0 puts the owner's
+**Pond is [Apache Guacamole](https://guacamole.apache.org/) 1.6.0**, under a
+plainer name. "Pond" is only what we call it: the host, the Keycloak client
+and role, our Kubernetes objects and Secrets, the database, and the page
+title. The images, the extensions, the paths inside the containers
+(`/opt/guacamole`, `GUACAMOLE_HOME`), the database tables (`guacamole_*`) and
+guacd are upstream's and keep their names, so where this file talks about
+the software it says Guacamole.
+
+Pond puts the owner's
 Linux desktops (GNOME on X11, over VNC on the LAN) in a browser tab. It works
 from a phone on cellular data, or on any Wi-Fi except the home one (see
 [Phone](#phone)). The only sign-in is the owner's Keycloak account, and there
 is no password anywhere.
 
-Manifests: `guacamole.yaml` (the app), `guacamole-secrets.yaml` (Keycloak
-client, role, Secret), `guacamole-db.yaml` (database, user, connections),
-`guacamole/` (the example connections file, the DB test).
+Manifests: `pond.yaml` (the app), `pond-secrets.yaml` (Keycloak
+client, role, Secret), `pond-db.yaml` (database, user, connections),
+`pond/` (the example connections file, the DB test).
 
 ## Design
 
 ```
-phone ──HTTPS──▶ router :443 ──▶ Traefik (APU2 or Wyse) ──▶ Service guacamole :80
+phone ──HTTPS──▶ router :443 ──▶ Traefik (APU2 or Wyse) ──▶ Service pond :80
                                    rate limits, headers        │
                                                                ▼
-              pod guacamole (Wyse) ┌──────────────────────────────────────────┐
+                   pod pond (Wyse) ┌──────────────────────────────────────────┐
                                    │ oauth2-proxy :4180  ◀─ Keycloak login     │
                                    │   │ X-Forwarded-Email (owner's)           │
                                    │   ▼                                       │
@@ -25,7 +33,7 @@ phone ──HTTPS──▶ router :443 ──▶ Traefik (APU2 or Wyse) ──�
                                    └───┬───────────────────────┬──────────────┘
                                        │ guacd protocol :4822  │ :5432
                                        ▼                       ▼
-                              pod guacd (Wyse)            postgres (Wyse)
+                         pod pond-guacd (Wyse)            postgres (Wyse)
                                        │ VNC :5900, from the Wyse's LAN address
                                        ▼
                               desktops on the LAN
@@ -47,9 +55,9 @@ session**: no page, no REST API, no `POST /api/tokens`.
 1. **Keycloak** authenticates with the realm's passwordless browser flow, the
    same passkey (or Google) as every other app.
 2. **oauth2-proxy** admits a session only if the access token carries the
-   client role `guacamole:owner` **and** the e-mail is the owner's
+   client role `pond:owner` **and** the e-mail is the owner's
    (`POMODORO_OWNER_EMAIL`) **and** that e-mail is verified. The role is
-   re-checked on every request and refresh. The `guacamole-secrets` Job
+   re-checked on every request and refresh. The `pond-secrets` Job
    gives the role to the owner and takes it from anyone else who holds it
    directly. A grant through a group or composite role isn't undone, but the
    e-mail check still refuses that user.
@@ -64,7 +72,7 @@ why it isn't used.
 
 **No passwords, no guacadmin.** The schema is created without
 `002-create-admin-user.sql`, so the well-known `guacadmin/guacadmin` never
-exists. The `guacamole-db` Job also deletes every user except the owner on
+exists. The `pond-db` Job also deletes every user except the owner on
 every run.
 
 The JDBC extension always accepts username/password at `POST /api/tokens`,
@@ -84,9 +92,9 @@ carries the owner's header.
   Tomcat.
 - oauth2-proxy deletes any client-sent `X-Forwarded-Email` before setting
   its own. The match ignores case and treats `_` as `-`.
-- NetworkPolicy `guacamole` admits only Traefik, and only to :4180.
+- NetworkPolicy `pond` admits only Traefik, and only to :4180.
 
-**guacd** is reachable only from the guacamole pod (NetworkPolicy `guacd`, on
+**guacd** is reachable only from the pond pod (NetworkPolicy `pond-guacd`, on
 :4822). Its only way out is DNS and TCP 5900–5999 on private addresses
 outside the pod and service networks. It can't be pointed at the internet,
 Keycloak or the k3s API, and the sync rejects any protocol but VNC. k3s
@@ -111,7 +119,7 @@ not enabled.
 
 - Guacamole's own session ends after 30 idle minutes
   (`API_SESSION_TIMEOUT`).
-- oauth2-proxy's cookie (`__Host-guacamole`, Secure, HttpOnly, SameSite=Lax)
+- oauth2-proxy's cookie (`__Host-pond`, Secure, HttpOnly, SameSite=Lax)
   follows the Keycloak access token. It is refreshed every 4 minutes while
   Keycloak's SSO session lives, and lasts at most 12 hours.
 - Keycloak's brute-force detection is already on for the realm.
@@ -124,6 +132,14 @@ not enabled.
   requests. A WebSocket tunnel counts as one open request.
 - `/oauth2/` is limited to 20 requests a minute.
 - TLS 1.3 only (the cluster's default TLSOption).
+
+**Page title.** `810-pond-title.sh`, mounted into the image's
+`entrypoint.d/`, writes a translations-only extension at every start that
+sets `APP.NAME` to "Pond", so the tab, the home-screen icon's name and the
+UI say Pond instead of Apache Guacamole. Only English is overridden: a
+browser set to another language Guacamole ships still shows "Apache
+Guacamole". If the script fails (no `jar` in a future image), Guacamole
+starts anyway and logs `810-pond-title: no Pond title extension`.
 
 **Images**, upstream and pinned by tag and digest, pulled on first use
 (`IfNotPresent`, like Grafana and Prometheus):
@@ -149,11 +165,11 @@ reach a loopback port.
 Run these from the laptop with the private secrets directory (`SECRETS_DIR`,
 default `~/backup/vishnefske-server/k8s-secrets`) and `~/.kube/homelab.yaml`.
 
-1. **DNS.** Create `guac.<SITE_HOST>` at the DNS provider, pointing where the
+1. **DNS.** Create `pond.<SITE_HOST>` at the DNS provider, pointing where the
    other hosts point. This repo doesn't manage DNS. Copy what
    `auth.<SITE_HOST>` has: an A record to the public address, or a CNAME to
    the apex. Skip this if a wildcard record already covers it. Check with
-   `dig +short guac.<SITE_HOST>` against `dig +short auth.<SITE_HOST>`. Do
+   `dig +short pond.<SITE_HOST>` against `dig +short auth.<SITE_HOST>`. Do
    this **before** the PR is deployed: cert-manager's HTTP-01 challenge for
    the new certificate needs the name to resolve.
 2. **Router.** Nothing new. Ports 80 and 443 already forward to the cluster.
@@ -162,21 +178,21 @@ default `~/backup/vishnefske-server/k8s-secrets`) and `~/.kube/homelab.yaml`.
    to the Wyse's pods. If the router forwards to the Wyse instead, that works
    too. Don't open any other port: guacd and VNC are never exposed.
 3. **Merge and wait for Flux.** Once merged, Flux applies everything; check
-   `kubectl -n vishnefske get deploy guacamole guacd`. Until step 4 is done:
-   - `guacamole` and the `guacamole-db` Job wait in
-     `CreateContainerConfigError`, because the `GUACAMOLE_DB_*` keys are not
+   `kubectl -n vishnefske get deploy pond pond-guacd`. Until step 4 is done:
+   - `pond` and the `pond-db` Job wait in
+     `CreateContainerConfigError`, because the `POND_DB_*` keys are not
      in `db-credentials` yet.
-   - `guacamole-secrets` makes the Keycloak client, the role and Secret
-     `guacamole` by itself. Read
-     `kubectl -n vishnefske logs job/guacamole-secrets`: it must say
-     `guacamole:owner: granted to the owner` or `the owner holds it`.
+   - `pond-secrets` makes the Keycloak client, the role and Secret
+     `pond` by itself. Read
+     `kubectl -n vishnefske logs job/pond-secrets`: it must say
+     `pond:owner: granted to the owner` or `the owner holds it`.
 4. **Database credentials.** Add three lines to `secrets.env` and run the
    playbook:
 
    ```
-   GUACAMOLE_DB_NAME=guacamole
-   GUACAMOLE_DB_USER=guacamole
-   GUACAMOLE_DB_PASSWORD=<openssl rand -hex 32>
+   POND_DB_NAME=pond
+   POND_DB_USER=pond
+   POND_DB_PASSWORD=<openssl rand -hex 32>
    ```
 
    ```
@@ -186,26 +202,26 @@ default `~/backup/vishnefske-server/k8s-secrets`) and `~/.kube/homelab.yaml`.
 
    The playbook:
    - updates `db-credentials`;
-   - restarts postgres, keycloak, gitea and guacamole, because the Secret
+   - restarts postgres, keycloak, gitea and pond, because the Secret
      changed (a short Keycloak outage);
-   - deletes Job `guacamole-db` so that Flux runs it again.
+   - deletes Job `pond-db` so that Flux runs it again.
 
-   `just guacamole-db` reruns the Job right away and shows its log. Expect:
+   `just pond-db` reruns the Job right away and shows its log. Expect:
 
    ```
-   database guacamole, owner guacamole
+   database pond, owner pond
    schema created for Guacamole 1.6.0 (no guacadmin)
    user: owner@… (no usable password, no system permissions); no other user
-   no Secret guacamole-connections: connections left as they are
+   no Secret pond-connections: connections left as they are
    ```
 
 5. **Enable VNC on each desktop** ([below](#desktops-vnc-on-the-lan-only)).
-6. **Connections.** Write `guacamole-connections.json` in the secrets
-   directory. Copy `guacamole/connections.example.json` (its addresses are
+6. **Connections.** Write `pond-connections.json` in the secrets
+   directory. Copy `pond/connections.example.json` (its addresses are
    RFC 5737 placeholders) and fill in real names, LAN addresses, ports and
    VNC passwords. Run `ansible-playbook cluster.yml` again: it creates Secret
-   `guacamole-connections` and deletes Job `guacamole-db`. Then run
-   `just guacamole-db`; its log ends with `connections: <names>`. Repeat this
+   `pond-connections` and deletes Job `pond-db`. Then run
+   `just pond-db`; its log ends with `connections: <names>`. Repeat this
    step whenever the file changes.
 7. **Check it**, from **cellular data** (not the home Wi-Fi), or from the Wyse
    with `--resolve` (see [Checks](#checks)).
@@ -236,7 +252,7 @@ default `~/backup/vishnefske-server/k8s-secrets`) and `~/.kube/homelab.yaml`.
 - A malformed file changes nothing: the sync is one transaction, and its
   errors never print a password.
 - The VNC passwords exist in three places: this file, Secret
-  `guacamole-connections`, and Guacamole's database
+  `pond-connections`, and Guacamole's database
   (`guacamole_connection_parameter`, in plain text, as Guacamole stores them).
   They are never in git.
 
@@ -282,7 +298,7 @@ x11vnc -storepasswd ~/.vnc/passwd    # 8 characters at most
 
 ```ini
 [Unit]
-Description=VNC of this X11 session, for Guacamole
+Description=VNC of this X11 session, for Pond
 PartOf=graphical-session.target
 After=graphical-session.target
 
@@ -309,7 +325,7 @@ On NixOS, both the service and the firewall are configuration:
 ```nix
 { pkgs, ... }: {
   systemd.user.services.x11vnc = {
-    description = "VNC of this X11 session, for Guacamole";
+    description = "VNC of this X11 session, for Pond";
     partOf = [ "graphical-session.target" ];
     after = [ "graphical-session.target" ];
     wantedBy = [ "graphical-session.target" ];
@@ -339,18 +355,18 @@ On NixOS, both the service and the firewall are configuration:
   to every address.
 
 **A second display or user on one machine:** use another port (5901…5999)
-and add it to the file. guacd's NetworkPolicy allows 5900–5999 only.
+and add it to the file. NetworkPolicy `pond-guacd` allows 5900–5999 only.
 
 **Check from the Wyse:** `nc -vz <desktop> 5900` should succeed. From any
 other LAN machine it should time out. On the desktop,
-`ss -tnp sport = :5900` shows `192.168.1.143` as the peer while Guacamole is
+`ss -tnp sport = :5900` shows `192.168.1.143` as the peer while Pond is
 connected.
 
 ## Phone
 
-1. Open **`https://guac.<SITE_HOST>/`**. Keycloak asks for the owner's
+1. Open **`https://pond.<SITE_HOST>/`**. Keycloak asks for the owner's
    **passkey** (Face ID / fingerprint), or offers Google. You land on
-   Guacamole's home screen, which lists the connections. Tap one.
+   Pond's home screen, which lists the connections. Tap one.
 2. **Add to Home Screen.** On iOS Safari: Share → *Add to Home Screen*. On
    Android Chrome: ⋮ → *Add to Home screen* / *Install*. It then opens full
    screen like an app.
@@ -358,7 +374,7 @@ connected.
    public name. **The home Wi-Fi is the exception.** The router has no
    hairpin NAT, so from inside the LAN the public address doesn't answer on
    :443. On the home Wi-Fi, either switch Wi-Fi off, or give the LAN a DNS
-   override `guac.<SITE_HOST> → 192.168.1.185` (the APU2, the router's
+   override `pond.<SITE_HOST> → 192.168.1.185` (the APU2, the router's
    target) in the router's or Pi-hole's local DNS. That is the same answer
    the cluster's CoreDNS gives (`infrastructure/configs/coredns-custom.yaml`).
 4. **Inside a session (Guacamole's touch UI):**
@@ -374,13 +390,13 @@ connected.
      keyboard, which works best. *On-screen keyboard* is Guacamole's own,
      with Ctrl, Alt, Esc, Tab and the arrow keys a phone keyboard lacks.
 5. **Signing out:** Guacamole's own *Logout* signs straight back in, because
-   the header is still there. `https://guac.<SITE_HOST>/oauth2/sign_out`
+   the header is still there. `https://pond.<SITE_HOST>/oauth2/sign_out`
    clears only oauth2-proxy's cookie. Keycloak's SSO session stays, so the
    next visit signs in again without a passkey. To end both, use this
    address (bookmark it):
 
    ```
-   https://guac.<SITE_HOST>/oauth2/sign_out?rd=https%3A%2F%2Fauth.<SITE_HOST>%2Frealms%2Fvishnefske%2Fprotocol%2Fopenid-connect%2Flogout%3Fclient_id%3Dguacamole%26post_logout_redirect_uri%3Dhttps%253A%252F%252Fguac.<SITE_HOST>%252F
+   https://pond.<SITE_HOST>/oauth2/sign_out?rd=https%3A%2F%2Fauth.<SITE_HOST>%2Frealms%2Fvishnefske%2Fprotocol%2Fopenid-connect%2Flogout%3Fclient_id%3Dpond%26post_logout_redirect_uri%3Dhttps%253A%252F%252Fpond.<SITE_HOST>%252F
    ```
 
    Keycloak may ask to confirm the logout. Without signing out, the
@@ -390,30 +406,30 @@ connected.
 ## Checks
 
 From cellular data, or from the Wyse with
-`--resolve guac.<SITE_HOST>:443:192.168.1.185` added to each `curl`:
+`--resolve pond.<SITE_HOST>:443:192.168.1.185` added to each `curl`:
 
 ```
-curl -sI https://guac.<SITE_HOST>/ | head -3
+curl -sI https://pond.<SITE_HOST>/ | head -3
 #   302, Location: https://auth.<SITE_HOST>/realms/vishnefske/protocol/openid-connect/auth?...
-#   with code_challenge_method=S256 and client_id=guacamole in it
+#   with code_challenge_method=S256 and client_id=pond in it
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Accept: application/json' \
-  https://guac.<SITE_HOST>/api/session/data/postgresql/connections
+  https://pond.<SITE_HOST>/api/session/data/postgresql/connections
 #   401 (no session: Guacamole is never reached)
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Accept: application/json' \
-  -H 'X-Forwarded-Email: <owner e-mail>' https://guac.<SITE_HOST>/api/tokens -d x=y
+  -H 'X-Forwarded-Email: <owner e-mail>' https://pond.<SITE_HOST>/api/tokens -d x=y
 #   401: a forged header gets nowhere
 ```
 
 In the cluster:
 
 ```
-kubectl -n vishnefske get pods -l 'app in (guacamole,guacd)' -o wide       # both on wyse
-kubectl -n vishnefske logs job/guacamole-secrets; kubectl -n vishnefske logs job/guacamole-db
-kubectl -n vishnefske get certificate guacamole-tls                         # Ready
-# The NetworkPolicies, from a throwaway pod that is neither guacamole nor Traefik:
+kubectl -n vishnefske get pods -l 'app in (pond,pond-guacd)' -o wide       # both on wyse
+kubectl -n vishnefske logs job/pond-secrets; kubectl -n vishnefske logs job/pond-db
+kubectl -n vishnefske get certificate pond-tls                         # Ready
+# The NetworkPolicies, from a throwaway pod that is neither pond nor Traefik:
 kubectl -n vishnefske run np-check --rm -i --restart=Never --image=busybox:1.37 -- sh -c '
-  nc -w 3 guacd 4822 </dev/null && echo "guacd: OPEN (bad)" || echo "guacd: closed (good)"
-  wget -T 3 -qO- http://guacamole/ping && echo "guacamole: OPEN (bad)" || echo "guacamole: closed (good)"'
+  nc -w 3 pond-guacd 4822 </dev/null && echo "pond-guacd: OPEN (bad)" || echo "pond-guacd: closed (good)"
+  wget -T 3 -qO- http://pond/ping && echo "pond: OPEN (bad)" || echo "pond: closed (good)"'
 ```
 
 ## Troubleshooting
@@ -421,36 +437,36 @@ kubectl -n vishnefske run np-check --rm -i --restart=Never --image=busybox:1.37 
 | Symptom | Cause, and what to do |
 |---|---|
 | Browser can't connect at all, at home | No hairpin NAT: use cellular, or add the LAN DNS override ([Phone](#phone), step 3). |
-| Certificate error / `guacamole-tls` not Ready | DNS for `guac.<SITE_HOST>` missing, or port 80 not forwarded. `kubectl -n vishnefske describe certificate guacamole-tls`. |
+| Certificate error / `pond-tls` not Ready | DNS for `pond.<SITE_HOST>` missing, or port 80 not forwarded. `kubectl -n vishnefske describe certificate pond-tls`. |
 | Keycloak shows "Access denied" | No passkey on this account yet: use *Sign in with Google* (SECRETS.md, Signing in). |
-| oauth2-proxy **403** after signing in | Not the owner, the e-mail is unverified, or the owner lacks `guacamole:owner`. Read `kubectl -n vishnefske logs deploy/guacamole -c oauth2-proxy` and the `guacamole-secrets` Job's log, then `just guacamole-secrets` (an owner user created after that Job ran gets the role only on a rerun). |
-| oauth2-proxy **500** after the Keycloak redirect | Client secret mismatch (oauth2-proxy logs `invalid_client`), e.g. the client was recreated. `just guacamole-secrets` (it rewrites Secret `guacamole` if it differs byte for byte), then `kubectl -n vishnefske rollout restart deploy/guacamole`. |
-| Guacamole shows its own login form, or "Invalid login" | Its database doesn't hold the user: check that the `guacamole-db` Job ran and that its `user:` line is the owner's e-mail as Keycloak has it. Or the header is missing: check oauth2-proxy's log. |
-| Signed out every ~5 minutes | Keycloak's access-token lifespan is shorter than `OAUTH2_PROXY_COOKIE_REFRESH` (4m). Lower it in `guacamole.yaml`. |
+| oauth2-proxy **403** after signing in | Not the owner, the e-mail is unverified, or the owner lacks `pond:owner`. Read `kubectl -n vishnefske logs deploy/pond -c oauth2-proxy` and the `pond-secrets` Job's log, then `just pond-secrets` (an owner user created after that Job ran gets the role only on a rerun). |
+| oauth2-proxy **500** after the Keycloak redirect | Client secret mismatch (oauth2-proxy logs `invalid_client`), e.g. the client was recreated. `just pond-secrets` (it rewrites Secret `pond` if it differs byte for byte), then `kubectl -n vishnefske rollout restart deploy/pond`. |
+| Guacamole shows its own login form, or "Invalid login" | Its database doesn't hold the user: check that the `pond-db` Job ran and that its `user:` line is the owner's e-mail as Keycloak has it. Or the header is missing: check oauth2-proxy's log. |
+| Signed out every ~5 minutes | Keycloak's access-token lifespan is shorter than `OAUTH2_PROXY_COOKIE_REFRESH` (4m). Lower it in `pond.yaml`. |
 | The app says the session expired / requests answer 401 | oauth2-proxy's session ended (Keycloak SSO idle or 12 h). Reload the page and sign in again. |
-| No connections on the home screen | Secret `guacamole-connections` missing, or the Job not rerun: run the playbook, then `just guacamole-db`. |
-| "Connection error" / "The remote desktop server is not reachable" | VNC isn't listening or the firewall drops it. From the Wyse: `nc -vz <desktop> 5900`. From guacd: `kubectl -n vishnefske exec deploy/guacd -- nc -zv -w 3 <desktop> 5900`. A port above 5999 is blocked by the NetworkPolicy. |
+| No connections on the home screen | Secret `pond-connections` missing, or the Job not rerun: run the playbook, then `just pond-db`. |
+| "Connection error" / "The remote desktop server is not reachable" | VNC isn't listening or the firewall drops it. From the Wyse: `nc -vz <desktop> 5900`. From guacd: `kubectl -n vishnefske exec deploy/pond-guacd -- nc -zv -w 3 <desktop> 5900`. A port above 5999 is blocked by the NetworkPolicy. |
 | "Authentication failed" from the desktop | Wrong VNC password in the file (8 characters at most), or the server wants another auth (GNOME: `grdctl vnc set-auth-method password`). |
 | Black or grey screen | Nobody is logged in to the desktop (both options share the logged-in X11 session), or the session runs Wayland, which x11vnc can't capture: choose "GNOME on Xorg" at login. |
-| `guacamole-db` fails "the schema is for Guacamole X, the image is Y" | The image was bumped: see [Upgrading](#upgrading). |
-| guacamole pod won't start, log says `not on 127.0.0.1` | The image's Tomcat config changed shape. Don't remove the script; fix its XPath. |
+| `pond-db` fails "the schema is for Guacamole X, the image is Y" | The image was bumped: see [Upgrading](#upgrading). |
+| pond pod won't start, log says `not on 127.0.0.1` | The image's Tomcat config changed shape. Don't remove the script; fix its XPath. |
 
 ## Upgrading
 
 Bump the tag and digest of `guacamole/guacamole` and `guacamole/guacd` in
-`guacamole.yaml` and `guacamole-db.yaml`, and `GUAC_VERSION` in
-`guacamole-db.yaml`, all together. On the next run the `guacamole-db` Job
+`pond.yaml` and `pond-db.yaml`, and `GUACAMOLE_VERSION` in
+`pond-db.yaml`, all together. On the next run the `pond-db` Job
 stops and says the schema is for the old version. Apply the new image's
-upgrade SQL as the `guacamole` role, then record the version:
+upgrade SQL as the `pond` role, then record the version:
 
 ```
 NEW=1.6.1   # for example; and its digest
-kubectl -n vishnefske run guac-sql --rm -i --restart=Never --quiet \
+kubectl -n vishnefske run pond-sql --rm -i --restart=Never --quiet \
   --image="docker.io/guacamole/guacamole:$NEW@sha256:<digest>" --command -- \
   cat "/opt/guacamole/extensions/guacamole-auth-jdbc/postgresql/schema/upgrade/upgrade-pre-$NEW.sql" > upgrade.sql
-{ echo 'SET ROLE guacamole;'; cat upgrade.sql; echo "UPDATE homelab_schema SET version = '$NEW';"; } |
-  kubectl -n vishnefske exec -i deploy/postgres -- psql -h /tmp -U <POSTGRES_USER> -d guacamole -v ON_ERROR_STOP=1 -1
-just guacamole-db
+{ echo 'SET ROLE pond;'; cat upgrade.sql; echo "UPDATE homelab_schema SET version = '$NEW';"; } |
+  kubectl -n vishnefske exec -i deploy/postgres -- psql -h /tmp -U <POSTGRES_USER> -d pond -v ON_ERROR_STOP=1 -1
+just pond-db
 ```
 
 `kubectl run` without `--overrides` doesn't set a non-root securityContext.
@@ -472,7 +488,7 @@ Run it only for this read-only `cat` of a file in the image.
 - **An open session outlives revocation.** A WebSocket tunnel is
   authenticated once, at its start. Taking the role away, deleting the
   passkey or signing out in Keycloak doesn't close a tunnel that is already
-  open. `kubectl -n vishnefske rollout restart deploy/guacamole` does. For
+  open. `kubectl -n vishnefske rollout restart deploy/pond` does. For
   new requests, a revoked role or a Keycloak sign-out takes effect at the
   next refresh, within about 4 minutes (`COOKIE_REFRESH`).
 - **VNC itself is weak.** The stream between the Wyse and a desktop is
@@ -482,7 +498,7 @@ Run it only for this read-only `cat` of a file in the image.
   VNC server (TigerVNC) or an SSH tunnel would close this, at the cost of
   setup on each desktop.
 - **VNC passwords at rest:** plain text in Guacamole's database (the
-  postgres PVC on the Wyse), in Secret `guacamole-connections` (etcd; k3s
+  postgres PVC on the Wyse), in Secret `pond-connections` (etcd; k3s
   encrypts Secrets at rest only if that is configured), and in the private
   secrets directory.
 - **Guacamole and guacd vulnerabilities.** They parse what the browser and
@@ -510,7 +526,9 @@ tested:
 
 - the oauth2-proxy ↔ Keycloak login: PKCE, the role claim, the refresh;
 - Guacamole's header and JDBC extensions working together;
-- the loopback script inside the real image;
+- the loopback and title scripts inside the real image (the title
+  extension was built with `jar` and its JSON checked locally, but no
+  Guacamole loaded it);
 - the read-only root filesystems;
 - the NetworkPolicies;
 - the Traefik limits with a real tunnel;
@@ -520,7 +538,7 @@ What *was* run:
 
 - `scripts/validate.sh`: kubeconform strict, shellcheck, the substitution
   check, the playbook syntax check;
-- `guacamole/db-test.sh`: the database Job's script and SQL against a real
+- `pond/db-test.sh`: the database Job's script and SQL against a real
   PostgreSQL 17 and Guacamole 1.6.0's schema, 53 checks;
 - the loopback script against Tomcat 9's `server.xml` with xmlstarlet,
   including the fail-closed case;
