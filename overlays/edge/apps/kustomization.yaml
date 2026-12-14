@@ -21,7 +21,7 @@ patches:
   # Kinds that have edge members: delete the others by name.
   - target:
       kind: Deployment
-      name: "^(admin|express|fbot-stream|gerrit|gitea|grafana|keycloak|mesh-zenohd|mw-updates|nats|pomodoro|postgres|prometheus|pubsub|updates-zenohd)$"
+      name: "^(admin|express|fbot-stream|gerrit|gitea|grafana|guacamole|guacd|keycloak|mesh-zenohd|mw-updates|nats|pomodoro|postgres|prometheus|pubsub|updates-zenohd)$"
     patch: |-
       $patch: delete
       apiVersion: apps/v1
@@ -29,7 +29,7 @@ patches:
       metadata: { name: any }
   - target:
       kind: Service
-      name: "^(admin|express|fbot-source|fbot-stream|gerrit|gitea|grafana|keycloak|mesh-zenohd|nats|pomodoro|postgres|prometheus|pubsub|updates-zenohd)$"
+      name: "^(admin|express|fbot-source|fbot-stream|gerrit|gitea|grafana|guacamole|guacd|keycloak|mesh-zenohd|nats|pomodoro|postgres|prometheus|pubsub|updates-zenohd)$"
     patch: |-
       $patch: delete
       apiVersion: v1
@@ -37,7 +37,7 @@ patches:
       metadata: { name: any }
   - target:
       kind: Ingress
-      name: "^(admin|fbot-stream|gerrit|gitea|grafana|keycloak|nats|pomodoro|updates)$"
+      name: "^(admin|fbot-stream|gerrit|gitea|grafana|guacamole|guacamole-login|keycloak|nats|pomodoro|updates)$"
     patch: |-
       $patch: delete
       apiVersion: networking.k8s.io/v1

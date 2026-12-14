@@ -1,0 +1,434 @@
+# Apache Guacamole (guac.${SITE_HOST}): the owner's LAN desktops (VNC) in a
+# browser, from anywhere. GUACAMOLE.md has the design, the owner's steps and
+# the residual risks; this header is the short version.
+#
+#   phone --HTTPS--> Traefik --> guacamole pod                      (wyse)
+#                                  oauth2-proxy :4180   Keycloak login
+#                                  guacamole 127.0.0.1:8080          |
+#                                        |  guacd protocol           |
+#                                  guacd pod :4822 (wyse) --VNC--> desktops
+#
+# Login. Guacamole 1.6.0's OpenID extension speaks only the implicit flow
+# (response_type=id_token: no authorization code, no PKCE, no client secret;
+# AuthenticationProviderService.java hard-codes it, GUACAMOLE-1200 is open).
+# So Keycloak is spoken to by oauth2-proxy instead, with the authorization-code
+# flow, PKCE S256 and a confidential client (`guacamole`, made with its Secret
+# by the guacamole-secrets Job). oauth2-proxy lets a request through only with
+# a session of the owner -- the client role guacamole:owner AND the owner's
+# verified e-mail -- and then sets X-Forwarded-Email, which Guacamole's header
+# extension takes as the username. Nothing of Guacamole is reachable from the
+# internet without that session: not its login API, not its pages.
+#
+# Trusting a header is only safe if nothing but oauth2-proxy can send one, so
+# Tomcat listens on 127.0.0.1 only (entrypoint.d/800 below; oauth2-proxy is in
+# the same pod) and the NetworkPolicy admits Traefik to :4180 and nothing to
+# anything else. oauth2-proxy deletes client-sent X-Forwarded-Email (any
+# case, `_` for `-`) before it sets its own (skip-auth-strip-headers).
+#
+# Second gate, in Guacamole: POSTGRESQL_USER_REQUIRED, and the database has
+# exactly one user, the owner (guacamole-db.yaml), with no usable password and
+# no admin rights. There is no guacadmin and no local login that works.
+#
+# Images are upstream, pinned by tag and digest (bump both together, and the
+# GUAC_VERSION in guacamole-db.yaml), pulled on first use.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: guacamole
+  annotations:
+    # The script has shell variables, not Flux ${VARS}; the e-mail is set below.
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+data:
+  # Sourced by the image's entrypoint (/opt/guacamole/entrypoint.d/*.sh, in
+  # order) after 500-generate-tomcat-catalina-base.sh made $CATALINA_BASE and
+  # before 999-start-tomcat.sh: Tomcat's connector on 127.0.0.1 only, so the
+  # header-trusting port is not on the pod network at all. Fails closed.
+  800-listen-on-loopback.sh: |
+    xmlstarlet edit --inplace \
+      --insert '/Server/Service/Connector[@port="8080"]' --type attr -n address -v 127.0.0.1 \
+      "$CATALINA_BASE/conf/server.xml"
+    if [ "$(xmlstarlet sel -t -v 'count(/Server/Service/Connector[@port="8080"][@address="127.0.0.1"])' "$CATALINA_BASE/conf/server.xml")" != 1 ]; then
+      echo "800-listen-on-loopback: Tomcat's 8080 connector is not on 127.0.0.1; not starting" >&2
+      exit 1
+    fi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: guacamole-owner
+data:
+  # oauth2-proxy's authenticated-emails-file: the owner and nobody else
+  # (compared case-insensitively).
+  emails: "${POMODORO_OWNER_EMAIL}"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guacd
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: guacd }
+  template:
+    metadata:
+      labels: { app: guacd }
+    spec:
+      # On the Wyse: VNC to the desktops leaves the cluster SNATed to the
+      # Wyse's LAN address, the one address their firewalls let in.
+      nodeSelector: { kubernetes.io/hostname: wyse }
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: guacd
+          # guacamole-server 1.6.0 (Alpine; user guacd, 1000:1000).
+          image: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: LOG_LEVEL, value: info }
+          ports: [{ name: guacd, containerPort: 4822 }]
+          # The image's own HEALTHCHECK is `nc -z 127.0.0.1 4822`.
+          readinessProbe:
+            tcpSocket: { port: guacd }
+          livenessProbe:
+            tcpSocket: { port: guacd }
+            periodSeconds: 30
+          volumeMounts:
+            # guacd writes nothing for VNC without recording; /tmp is a
+            # safeguard (fontconfig, a future protocol).
+            - { name: tmp, mountPath: /tmp }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { memory: 256Mi }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: guacd
+spec:
+  selector: { app: guacd }
+  ports: [{ name: guacd, port: 4822, targetPort: guacd }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guacamole
+spec:
+  # One: the oauth2-proxy session cookie is self-contained, but Guacamole's
+  # sessions live in the one JVM.
+  replicas: 1
+  selector:
+    matchLabels: { app: guacamole }
+  template:
+    metadata:
+      labels: { app: guacamole }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: wyse }
+      # A Service named guacd would inject GUACD_PORT=tcp://..., which the
+      # image reads as the guacd-port property.
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: guacamole
+          # guacamole-client 1.6.0 on tomcat:9-jdk21 (user guacamole, 1001:1001).
+          image: docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
+          imagePullPolicy: IfNotPresent
+          # Every guacamole.properties name is read from the environment
+          # upper-cased (openid-x -> OPENID_X), and a prefix turns its
+          # extension on: POSTGRESQL_ the JDBC auth, HTTP_AUTH_ the header
+          # auth. Nothing here starts with OPENID_, QUICKCONNECT_ (connect to
+          # any host from the UI) or RECORDING_.
+          env:
+            - { name: WEBAPP_CONTEXT, value: ROOT } # served at /
+            - { name: GUACD_HOSTNAME, value: guacd }
+            - { name: GUACD_PORT, value: "4822" }
+            - { name: HTTP_AUTH_HEADER, value: X-Forwarded-Email }
+            - { name: POSTGRESQL_HOSTNAME, value: postgres }
+            - { name: POSTGRESQL_PORT, value: "5432" }
+            - name: POSTGRESQL_DATABASE
+              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_NAME } }
+            - name: POSTGRESQL_USERNAME
+              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_USER } }
+            - name: POSTGRESQL_PASSWORD
+              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_PASSWORD } }
+            # Only users that exist in the database (the owner) get in, and no
+            # account is ever made for anyone else.
+            - { name: POSTGRESQL_USER_REQUIRED, value: "true" }
+            - { name: POSTGRESQL_AUTO_CREATE_ACCOUNTS, value: "false" }
+            # Minutes without activity before Guacamole's own session ends
+            # (an open remote-desktop tunnel is activity).
+            - { name: API_SESSION_TIMEOUT, value: "30" }
+            - { name: RECORDING_ENABLED, value: "false" }
+            # The ban extension (on by default) blocks an address after
+            # repeated failed logins. Behind two proxies that address would be
+            # 127.0.0.1 -- the owner's own -- so take the client from
+            # X-Forwarded-For through the internal proxies (Traefik and
+            # oauth2-proxy, 10.x and 127.x in the valve's default list).
+            - { name: REMOTE_IP_VALVE_ENABLED, value: "true" }
+            - { name: LOG_LEVEL, value: info }
+          # 8080 is on 127.0.0.1 (800-listen-on-loopback.sh), so the kubelet
+          # can't reach it: probe from inside, unauthenticated /api/languages.
+          startupProbe:
+            exec: { command: [bash, -c, "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/languages HTTP/1.0\\r\\n\\r\\n' >&3 && head -c 12 <&3 | grep -q ' 200$'"] }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec: { command: [bash, -c, "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/languages HTTP/1.0\\r\\n\\r\\n' >&3 && head -c 12 <&3 | grep -q ' 200$'"] }
+            periodSeconds: 15
+          livenessProbe:
+            exec: { command: [bash, -c, "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/languages HTTP/1.0\\r\\n\\r\\n' >&3 && head -c 12 <&3 | grep -q ' 200$'"] }
+            periodSeconds: 30
+            timeoutSeconds: 5
+          volumeMounts:
+            # GUACAMOLE_HOME, CATALINA_BASE (logs, work, the unpacked webapp)
+            # and the extension jars are all made under /tmp at every start.
+            - { name: tmp, mountPath: /tmp }
+            - { name: scripts, mountPath: /opt/guacamole/entrypoint.d/800-listen-on-loopback.sh, subPath: 800-listen-on-loopback.sh, readOnly: true }
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+            limits: { memory: 768Mi }
+        - name: oauth2-proxy
+          # Distroless, uid 65532.
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: OAUTH2_PROXY_HTTP_ADDRESS, value: "0.0.0.0:4180" }
+            - { name: OAUTH2_PROXY_UPSTREAMS, value: "http://127.0.0.1:8080/" }
+            - { name: OAUTH2_PROXY_PROVIDER, value: keycloak-oidc }
+            - { name: OAUTH2_PROXY_OIDC_ISSUER_URL, value: "https://auth.${SITE_HOST}/realms/vishnefske" }
+            - { name: OAUTH2_PROXY_CLIENT_ID, value: guacamole }
+            - { name: OAUTH2_PROXY_REDIRECT_URL, value: "https://guac.${SITE_HOST}/oauth2/callback" }
+            - { name: OAUTH2_PROXY_CODE_CHALLENGE_METHOD, value: S256 }
+            # Who may in: the client role guacamole:owner (from the access
+            # token, re-checked on every request and refresh) and the owner's
+            # e-mail, which must be verified.
+            - { name: OAUTH2_PROXY_ALLOWED_ROLES, value: "guacamole:owner" }
+            - { name: OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE, value: /etc/guacamole-owner/emails }
+            - { name: OAUTH2_PROXY_INSECURE_OIDC_ALLOW_UNVERIFIED_EMAIL, value: "false" }
+            - { name: OAUTH2_PROXY_SKIP_PROVIDER_BUTTON, value: "true" }
+            # Upstream gets X-Forwarded-Email (and -User, -Groups); copies
+            # sent by the client are removed first.
+            - { name: OAUTH2_PROXY_PASS_USER_HEADERS, value: "true" }
+            - { name: OAUTH2_PROXY_SKIP_AUTH_STRIP_HEADERS, value: "true" }
+            - { name: OAUTH2_PROXY_PASS_ACCESS_TOKEN, value: "false" }
+            - { name: OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS, value: "false" }
+            # Traefik is the only peer (NetworkPolicy); trust its
+            # X-Forwarded-* from the pod network and nothing else.
+            - { name: OAUTH2_PROXY_REVERSE_PROXY, value: "true" }
+            - { name: OAUTH2_PROXY_TRUSTED_PROXY_IPS, value: "10.42.0.0/16" }
+            # Where /oauth2/sign_out?rd= may send the browser: Keycloak's logout.
+            - { name: OAUTH2_PROXY_WHITELIST_DOMAINS, value: "auth.${SITE_HOST}" }
+            - { name: OAUTH2_PROXY_COOKIE_NAME, value: __Host-guacamole }
+            - { name: OAUTH2_PROXY_COOKIE_SECURE, value: "true" }
+            - { name: OAUTH2_PROXY_COOKIE_SAMESITE, value: lax }
+            # The session lives as long as the access token, refreshed with
+            # the refresh token while Keycloak's SSO session lasts: refresh
+            # before Keycloak's access-token lifespan (5 minutes by default)
+            # runs out, or the owner signs in again every 5 minutes. 12 h is
+            # the hard cap.
+            - { name: OAUTH2_PROXY_COOKIE_REFRESH, value: 4m }
+            - { name: OAUTH2_PROXY_COOKIE_EXPIRE, value: 12h }
+            - { name: OAUTH2_PROXY_SILENCE_PING_LOGGING, value: "true" }
+            # The default request log without {{.RequestURI}}: Guacamole's
+            # tunnel URL carries its session token (?token=...).
+            - { name: OAUTH2_PROXY_REQUEST_LOGGING_FORMAT, value: "{{.Client}} - {{.RequestID}} - {{.Username}} [{{.Timestamp}}] {{.Host}} {{.RequestMethod}} {{.Upstream}} {{.Protocol}} {{.UserAgent}} {{.StatusCode}} {{.ResponseSize}} {{.RequestDuration}}" }
+            - name: OAUTH2_PROXY_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: guacamole, key: OIDC_CLIENT_SECRET } }
+            - name: OAUTH2_PROXY_COOKIE_SECRET
+              valueFrom: { secretKeyRef: { name: guacamole, key: COOKIE_SECRET } }
+          ports: [{ name: http, containerPort: 4180 }]
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+          livenessProbe:
+            httpGet: { path: /ping, port: http }
+            periodSeconds: 30
+          volumeMounts:
+            - { name: owner, mountPath: /etc/guacamole-owner, readOnly: true }
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
+        - name: scripts
+          configMap: { name: guacamole }
+        - name: owner
+          configMap: { name: guacamole-owner }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: guacamole
+spec:
+  selector: { app: guacamole }
+  # oauth2-proxy; Guacamole itself has no port on the pod network.
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+# guacd speaks to whoever connects, so: Guacamole only. Its way out is to VNC
+# ports on private addresses (not the pod/service networks) and DNS, so it
+# can't be turned on anything else -- the internet, Keycloak, the k3s API.
+# k3s enforces NetworkPolicy (its embedded kube-router policy controller; the
+# NixOS k3s flags don't pass --disable-network-policy). Kubelet probes come
+# from the node and are allowed by that controller.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: guacd
+spec:
+  podSelector:
+    matchLabels: { app: guacd }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: guacamole } }
+      ports: [{ port: 4822, protocol: TCP }]
+  egress:
+    - to:
+        - ipBlock: { cidr: 10.0.0.0/8, except: [10.42.0.0/16, 10.43.0.0/16] }
+        - ipBlock: { cidr: 172.16.0.0/12 }
+        - ipBlock: { cidr: 192.168.0.0/16 }
+      # VNC displays :0 to :99.
+      ports: [{ port: 5900, endPort: 5999, protocol: TCP }]
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+# Only oauth2-proxy's port, and only from Traefik (k3s runs it in
+# kube-system). Tomcat is on loopback and has no pod-network port at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: guacamole
+spec:
+  podSelector:
+    matchLabels: { app: guacamole }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: traefik }
+      ports: [{ port: 4180, protocol: TCP }]
+---
+# Hardening headers for everything on the host.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: guacamole-headers
+spec:
+  headers:
+    stsSeconds: 31536000
+    stsIncludeSubdomains: false
+    contentTypeNosniff: true
+    frameDeny: true
+    referrerPolicy: no-referrer
+    customResponseHeaders:
+      X-Robots-Tag: "noindex, nofollow"
+      Permissions-Policy: "camera=(), microphone=(), geolocation=(), usb=(), payment=()"
+---
+# Per client address (the real one: externalTrafficPolicy Local, see
+# admin.yaml). Generous enough for Guacamole's HTTP-tunnel fallback, which
+# makes a request per batch of input; the normal tunnel is one WebSocket.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: guacamole-limit
+spec:
+  rateLimit: { average: 50, burst: 200 }
+---
+# At most 10 requests open at once per client address: a WebSocket tunnel is
+# one for as long as it is open, so this is also a cap on sessions.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: guacamole-inflight
+spec:
+  inFlightReq:
+    amount: 10
+    sourceCriterion:
+      ipStrategy: { depth: 0 }
+---
+# The login endpoints (/oauth2/start, /oauth2/callback, ...): a real sign-in
+# is two or three requests, so 20 a minute is plenty for the owner and slows
+# anyone hammering them. Keycloak's own brute-force detection is behind it.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: guacamole-login-limit
+spec:
+  rateLimit: { average: 20, period: 1m, burst: 20 }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: guacamole
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    traefik.ingress.kubernetes.io/router.middlewares: vishnefske-guacamole-headers@kubernetescrd,vishnefske-guacamole-inflight@kubernetescrd,vishnefske-guacamole-limit@kubernetescrd
+    # HTTPS only; http still redirects (see the admin Ingress in admin.yaml).
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: ["guac.${SITE_HOST}"]
+      secretName: guacamole-tls
+  rules:
+    - host: "guac.${SITE_HOST}"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: guacamole, port: { name: http } } }
+---
+# /oauth2/ with the stricter limit. Its rule is longer than the one above, so
+# Traefik prefers it for these paths.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: guacamole-login
+  annotations:
+    # No cert-manager annotation: the cert Secret guacamole-tls belongs to Ingress "guacamole".
+    traefik.ingress.kubernetes.io/router.middlewares: vishnefske-guacamole-headers@kubernetescrd,vishnefske-guacamole-login-limit@kubernetescrd
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: ["guac.${SITE_HOST}"]
+      secretName: guacamole-tls
+  rules:
+    - host: "guac.${SITE_HOST}"
+      http:
+        paths:
+          - path: /oauth2/
+            pathType: Prefix
+            backend: { service: { name: guacamole, port: { name: http } } }

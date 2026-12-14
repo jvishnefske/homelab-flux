@@ -1,7 +1,8 @@
 # Secrets (created out of band, never committed)
 
 `ansible/cluster.yml` creates all of them from a private directory
-(`secrets.env`, `nats-server.conf`, optional `vishnefske-realm.json`; default
+(`secrets.env`, `nats-server.conf`, optional `vishnefske-realm.json` and
+`guacamole-connections.json`; default
 `~/backup/vishnefske-server/k8s-secrets`, or set `SECRETS_DIR`) and is
 idempotent, so it doubles as a drift check:
 
@@ -22,7 +23,7 @@ unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 | Secret | Namespace | Keys | Used by |
 |---|---|---|---|
 | `cluster-vars` | flux-system | `SITE_HOST`, `LETSENCRYPT_EMAIL`, `POMODORO_OWNER_EMAIL` | Flux `postBuild.substituteFrom` |
-| `db-credentials` | vishnefske | `POSTGRES_USER/PASSWORD`, `{KEYCLOAK,GITEA,GERRIT}_DB_{NAME,USER,PASSWORD}` | postgres, keycloak, gitea |
+| `db-credentials` | vishnefske | `POSTGRES_USER/PASSWORD`, `{KEYCLOAK,GITEA,GERRIT,GUACAMOLE}_DB_{NAME,USER,PASSWORD}` | postgres, keycloak, gitea, guacamole (its database and role are made by the `guacamole-db` Job, not by postgres's `DATABASES`) |
 | `keycloak` | vishnefske | `KC_BOOTSTRAP_ADMIN_USERNAME/PASSWORD` | keycloak (temporary admin on first start) |
 | `keycloak-realm` | vishnefske | `vishnefske-realm.json` | keycloak, imported if the realm is missing |
 | `gitea` | vishnefske | `GITEA__security__SECRET_KEY`, `GITEA__security__INTERNAL_TOKEN`, `GITEA__oauth2__JWT_SECRET` | gitea |
@@ -34,6 +35,8 @@ unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 | `prometheus-scrape` | vishnefske | `token` (same value as admin's `METRICS_TOKEN`); made by the `admin-secrets` Job | prometheus |
 | `express` | vishnefske | `EQUUS_PKCS11_PIN`, `EQUUS_PKCS11_SO_PIN` (the SoftHSM token's PINs, random), `EQUUS_OIDC_CLIENT_SECRET` (Keycloak client `express`); made in the cluster by the `express-secrets` Job, which also makes the client and the `express-admins` group. Not from `secrets.env` | equus-express |
 | `fbot-stream` | vishnefske | `SESSION_SECRET` (random), `OIDC_CLIENT_SECRET` (Keycloak client `fbot-stream`); made in the cluster by the `fbot-stream-secrets` Job, which also makes the client. Not from `secrets.env` | fbot-stream |
+| `guacamole` | vishnefske | `OIDC_CLIENT_SECRET` (Keycloak client `guacamole`), `COOKIE_SECRET` (random, oauth2-proxy's cookie key); made in the cluster by the `guacamole-secrets` Job, which also makes the client and its role `guacamole:owner` on the owner. Not from `secrets.env` | guacamole (its oauth2-proxy) |
+| `guacamole-connections` | vishnefske | `guacamole-connections.json` (file in the secrets directory: each desktop's name, LAN address, port, VNC password; optional) | the `guacamole-db` Job ([GUACAMOLE.md](GUACAMOLE.md)) |
 | `zenohd-tls` | vishnefske | `ca` (the mesh CA), `cert`, `key` (the router's); issued from the SoftHSM mesh CA (`scripts/zenoh-pki.sh server` in middleware), created with `kubectl create secret generic zenohd-tls --from-file=...`, never committed | mesh-zenohd ([MESH.md](MESH.md)) |
 | `updates-zenoh` | vishnefske | `config.json5`, `dictionary`, `credentials`, `ROOT_KEY` (secrets.env `MW_UPDATES_ROOT_KEY`) | updates-zenohd, mw-updates |
 
@@ -70,6 +73,16 @@ user means regenerating both `updates-dictionary` and
   With `admin-tpm/` (ADMIN-TPM.md), `just admin-tpm-pin` pipes the Wyse's
   token PIN into `admin`. The Wyse signer needs `SIGNER_TOKEN`
   (`vishnefske.com/admin/README.md`).
+- **Guacamole** ([GUACAMOLE.md](GUACAMOLE.md)): add `GUACAMOLE_DB_NAME`,
+  `GUACAMOLE_DB_USER` and `GUACAMOLE_DB_PASSWORD` (`openssl rand -hex 32`) to
+  `secrets.env`, and put `guacamole-connections.json` (from
+  `guacamole/connections.example.json`) in the secrets directory; the
+  playbook then reruns the `guacamole-db` Job (`just guacamole-db` shows its
+  log). The Keycloak client `guacamole` (confidential, code flow with PKCE
+  S256, redirect `https://guac.<SITE_HOST>/oauth2/callback`, password grant
+  off), its client role `guacamole:owner` on the owner and nobody else, and
+  Secret `guacamole` come from the `guacamole-secrets` Job: nothing to create
+  by hand, and `just guacamole-secrets` reruns it.
 - **Grafana → Keycloak login**: create a confidential client `grafana` in the
   `vishnefske` realm with redirect `https://grafana.<SITE_HOST>/login/generic_oauth`;
   its secret goes in `secrets.env` as `OIDC_GRAFANA_SECRET`, with

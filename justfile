@@ -19,6 +19,30 @@ fbot-stream-secrets:
     {{kubectl}} delete job fbot-stream-secrets --ignore-not-found
     flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
 
+# Rerun the Job that makes Guacamole's Keycloak client, its role
+# guacamole:owner on the owner, and Secret guacamole (only what is missing;
+# apps/vishnefske/guacamole-secrets.yaml).
+guacamole-secrets:
+    {{kubectl}} delete job guacamole-secrets --ignore-not-found
+    flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
+
+# Rerun the Job that makes Guacamole's database, keeps the owner its only user
+# and syncs the connections from Secret guacamole-connections
+# (apps/vishnefske/guacamole-db.yaml, GUACAMOLE.md). Run the playbook first
+# when guacamole-connections.json changed.
+guacamole-db:
+    {{kubectl}} delete job guacamole-db --ignore-not-found
+    flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
+    # The log either way: a failing Job retries for longer than the wait.
+    -{{kubectl}} wait --for=condition=complete job/guacamole-db --timeout=3m
+    {{kubectl}} logs job/guacamole-db
+
+# The guacamole-db Job's SQL against a throwaway PostgreSQL 17 and
+# Guacamole's schema (the CI job guacamole-db). Needs initdb/pg_ctl/psql and
+# curl: `nix shell nixpkgs#postgresql_17 nixpkgs#curl`.
+guacamole-db-test:
+    apps/vishnefske/guacamole/db-test.sh
+
 # (The passwordless browser flow, the passkey policy, registration off, and
 # the Google identity provider if Secret google-oauth exists;
 # apps/vishnefske/keycloak-config.yaml.)

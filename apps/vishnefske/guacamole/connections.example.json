@@ -1,0 +1,17 @@
+{
+  "connections": [
+    {
+      "name": "desk",
+      "hostname": "192.0.2.10",
+      "port": 5900,
+      "password": "the VNC password of desk"
+    },
+    {
+      "name": "lab (view only, paste allowed)",
+      "hostname": "192.0.2.11",
+      "port": 5901,
+      "password": "the VNC password of lab",
+      "parameters": { "read-only": "true", "disable-paste": "false" }
+    }
+  ]
+}

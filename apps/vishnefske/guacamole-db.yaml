@@ -1,0 +1,283 @@
+# Guacamole's database, its one user and its connections, made in the cluster
+# by the guacamole-db Job. It runs once per spec change and is idempotent;
+# `just guacamole-db` runs it again (after changing the connections file).
+#
+#   role + database  GUACAMOLE_DB_{NAME,USER,PASSWORD} from Secret
+#                    db-credentials, created as the PostgreSQL superuser with
+#                    the same SQL the postgres image's entrypoint uses for
+#                    keycloak/gitea/gerrit. Not through postgres.yaml's
+#                    DATABASES list: that entrypoint runs under `set -u`, so a
+#                    db-credentials without the GUACAMOLE_* keys would
+#                    crash-loop the one PostgreSQL that Keycloak and Gitea
+#                    share. Here a missing key only holds this Job's pod in
+#                    CreateContainerConfigError until the playbook adds it.
+#   schema           001-create-schema.sql from the guacamole image itself
+#                    (an init container copies it out), only on an empty
+#                    database. NOT 002-create-admin-user.sql: that one makes
+#                    the well-known guacadmin/guacadmin administrator. The
+#                    Guacamole version the schema belongs to is kept in table
+#                    homelab_schema; a different GUAC_VERSION fails this Job
+#                    loudly. It does not stop the web app: a bumped image runs
+#                    on the old schema until its upgrade SQL is applied
+#                    (GUACAMOLE.md, "Upgrading").
+#   users            exactly one: the owner, ${POMODORO_OWNER_EMAIL}, lower-
+#                    cased (the header extension lower-cases what it reads).
+#                    Every other USER row is deleted on every run, guacadmin
+#                    included, and every user group (none is ever needed, and
+#                    a group could carry permissions the owner would inherit). The owner's password hash and salt are 32
+#                    random bytes each, rewritten on every run: Guacamole's
+#                    JDBC extension always offers username/password login at
+#                    POST /api/tokens and no property turns that off, so the
+#                    only way to have no password login is to have no password
+#                    anyone knows (SHA-256 of password + hex salt would have to
+#                    match random bytes). No system permissions at all: the
+#                    owner can use the connections below and administer
+#                    nothing, so nobody can add a user with a password from
+#                    the UI either.
+#   connections      from Secret guacamole-connections (key
+#                    guacamole-connections.json, made by ansible/cluster.yml
+#                    from the private secrets directory), when it exists. The
+#                    file is the whole truth: connections it does not name are
+#                    deleted, parameters are replaced, and the owner gets READ
+#                    on each. Safe defaults are applied first and a
+#                    connection's own `parameters` override them: clipboard
+#                    both ways off, no SFTP, no audio, no drive, no printing,
+#                    no up/download, and no recording (no recording-path). The
+#                    file is read with \copy into a temp table, never pasted
+#                    into SQL text, and psql runs with terse errors, so a VNC
+#                    password cannot end up in an error message or the log.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: guacamole-db
+  annotations:
+    # Shell and psql variables below, not Flux ${VARS} (they come in as env).
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+data:
+  db.sh: |
+    set -euo pipefail
+    # The defaults are the Job's; db-test.sh points them elsewhere.
+    export PGHOST=${PGHOST:-postgres} PGPORT=${PGPORT:-5432} PGCONNECT_TIMEOUT=5
+    here=$(dirname "$0")
+    schema=${SCHEMA:-/schema/001-create-schema.sql}
+    conns=${CONNECTIONS:-/connections/guacamole-connections.json}
+    owner=${OWNER_EMAIL,,}
+    [ -n "$owner" ] || { echo "OWNER_EMAIL is empty (cluster-vars POMODORO_OWNER_EMAIL)" >&2; exit 1; }
+    hex32() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+    # Passwords reach psql through PGPASSWORD / \getenv, never argv.
+    su() { PGPASSWORD=$POSTGRES_PASSWORD psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse -v SHOW_CONTEXT=never -U "$POSTGRES_USER" -d postgres "$@"; }
+    g() { PGPASSWORD=$GUACAMOLE_DB_PASSWORD psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse -v SHOW_CONTEXT=never -U "$GUACAMOLE_DB_USER" -d "$GUACAMOLE_DB_NAME" "$@"; }
+
+    until su -tAc 'SELECT 1' >/dev/null 2>&1; do echo "waiting for postgres"; sleep 5; done
+
+    # --- role and database (postgres-entrypoint.sh's SQL)
+    DB_PW=$GUACAMOLE_DB_PASSWORD su -v db="$GUACAMOLE_DB_NAME" -v usr="$GUACAMOLE_DB_USER" <<'SQL'
+    \getenv pw DB_PW
+    SELECT format('CREATE ROLE %I LOGIN', :'usr')
+      WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'usr')\gexec
+    SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'usr', :'pw')\gexec
+    SELECT format('CREATE DATABASE %I OWNER %I', :'db', :'usr')
+      WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db')\gexec
+    SQL
+    echo "database $GUACAMOLE_DB_NAME, owner $GUACAMOLE_DB_USER"
+
+    # --- schema, once
+    if [ "$(g -tAc "SELECT to_regclass('public.guacamole_entity') IS NOT NULL")" = f ]; then
+      g -1 -f "$schema" \
+        -c 'CREATE TABLE homelab_schema (version text NOT NULL)' \
+        -c "INSERT INTO homelab_schema VALUES ('$GUAC_VERSION')"
+      echo "schema created for Guacamole $GUAC_VERSION (no guacadmin)"
+    fi
+    have=$(g -tAc "SELECT version FROM homelab_schema" 2>/dev/null || true)
+    if [ "$have" != "$GUAC_VERSION" ]; then
+      echo "the schema is for Guacamole '${have:-unknown}', the image is $GUAC_VERSION:" \
+        "apply the image's upgrade SQL first (GUACAMOLE.md, Upgrading)" >&2
+      exit 1
+    fi
+
+    # --- the owner, and nobody else
+    g -v owner="$owner" -v hash="$(hex32)" -v salt="$(hex32)" <<'SQL'
+    BEGIN;
+    DELETE FROM guacamole_entity WHERE (type = 'USER' AND name <> :'owner') OR type = 'USER_GROUP';
+    INSERT INTO guacamole_entity (name, type) VALUES (:'owner', 'USER')
+      ON CONFLICT (type, name) DO NOTHING;
+    INSERT INTO guacamole_user (entity_id, password_hash, password_salt, password_date)
+      SELECT entity_id, decode(:'hash', 'hex'), decode(:'salt', 'hex'), now()
+      FROM guacamole_entity WHERE type = 'USER' AND name = :'owner'
+      ON CONFLICT (entity_id) DO NOTHING;
+    UPDATE guacamole_user u
+      SET password_hash = decode(:'hash', 'hex'), password_salt = decode(:'salt', 'hex'),
+          password_date = now(), disabled = false, expired = false
+      FROM guacamole_entity e
+      WHERE u.entity_id = e.entity_id AND e.type = 'USER' AND e.name = :'owner';
+    DELETE FROM guacamole_system_permission
+      WHERE entity_id = (SELECT entity_id FROM guacamole_entity WHERE type = 'USER' AND name = :'owner');
+    -- READ on itself only (what a user made in the UI gets), so the UI can
+    -- show its own preferences; no UPDATE, so no password can be set there.
+    DELETE FROM guacamole_user_permission
+      WHERE entity_id = (SELECT entity_id FROM guacamole_entity WHERE type = 'USER' AND name = :'owner');
+    INSERT INTO guacamole_user_permission (entity_id, affected_user_id, permission)
+      SELECT e.entity_id, u.user_id, 'READ'
+      FROM guacamole_entity e JOIN guacamole_user u ON u.entity_id = e.entity_id
+      WHERE e.type = 'USER' AND e.name = :'owner';
+    COMMIT;
+    SQL
+    echo "user: $owner (no usable password, no system permissions); no other user"
+
+    # --- connections
+    if [ ! -f "$conns" ]; then
+      echo "no Secret guacamole-connections: connections left as they are"
+    else
+      # The file goes in on stdin (\copy ... FROM pstdin), never into SQL text.
+      g -tA -v owner="$owner" -f "$here/sync.sql" < "$conns"
+    fi
+  sync.sql: |
+    -- Connections from guacamole-connections.json (on stdin), see the header.
+    BEGIN;
+    CREATE TEMP TABLE raw (n serial, line text) ON COMMIT DROP;
+    -- One row per line; \x01 and \x02 never occur in JSON text, so nothing
+    -- is split or unquoted.
+    \copy raw (line) FROM pstdin WITH (FORMAT csv, DELIMITER E'\x01', QUOTE E'\x02')
+    CREATE TEMP TABLE want ON COMMIT DROP AS
+      SELECT c->>'name' AS name,
+             coalesce(c->>'protocol', 'vnc') AS protocol,
+             jsonb_build_object(
+               'disable-copy', 'true', 'disable-paste', 'true',
+               'enable-sftp', 'false', 'enable-audio', 'false',
+               'enable-audio-input', 'false', 'enable-drive', 'false',
+               'enable-printing', 'false', 'disable-download', 'true',
+               'disable-upload', 'true')
+             || coalesce(c->'parameters', '{}'::jsonb)
+             || jsonb_strip_nulls(jsonb_build_object(
+                  'hostname', c->>'hostname', 'port', coalesce(c->>'port', '5900'),
+                  'password', c->>'password')) AS params
+      FROM jsonb_array_elements(
+        (SELECT string_agg(line, E'\n' ORDER BY n) FROM raw)::jsonb -> 'connections') AS c;
+    DO $$
+    BEGIN
+      IF EXISTS (SELECT FROM want WHERE coalesce(name, '') = '' OR coalesce(params->>'hostname', '') = '') THEN
+        RAISE EXCEPTION 'guacamole-connections.json: every connection needs a name and a hostname';
+      END IF;
+      IF EXISTS (SELECT FROM want GROUP BY name HAVING count(*) > 1) THEN
+        RAISE EXCEPTION 'guacamole-connections.json: connection names must be unique';
+      END IF;
+      IF EXISTS (SELECT FROM want WHERE protocol <> 'vnc') THEN
+        RAISE EXCEPTION 'guacamole-connections.json: only protocol vnc (guacd may only reach VNC ports)';
+      END IF;
+    END $$;
+    -- The file is the whole truth: no groups, nothing it does not name, no
+    -- duplicates.
+    DELETE FROM guacamole_connection_group;
+    DELETE FROM guacamole_connection c
+      WHERE NOT EXISTS (SELECT FROM want w WHERE w.name = c.connection_name)
+         OR c.connection_id > (SELECT min(d.connection_id) FROM guacamole_connection d
+                               WHERE d.connection_name = c.connection_name);
+    INSERT INTO guacamole_connection (connection_name, protocol)
+      SELECT w.name, w.protocol FROM want w
+      WHERE NOT EXISTS (SELECT FROM guacamole_connection c WHERE c.connection_name = w.name);
+    -- No per-connection guacd: always the one in the cluster.
+    UPDATE guacamole_connection c
+      SET protocol = w.protocol, proxy_hostname = NULL, proxy_port = NULL,
+          proxy_encryption_method = NULL
+      FROM want w WHERE c.connection_name = w.name;
+    DELETE FROM guacamole_connection_parameter;
+    INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+      SELECT c.connection_id, kv.key, kv.value
+      FROM want w JOIN guacamole_connection c ON c.connection_name = w.name,
+           jsonb_each_text(w.params) AS kv;
+    DELETE FROM guacamole_connection_permission;
+    INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
+      SELECT e.entity_id, c.connection_id, 'READ'
+      FROM guacamole_entity e, guacamole_connection c
+      WHERE e.type = 'USER' AND e.name = :'owner';
+    SELECT 'connections: ' || coalesce(string_agg(name, ', ' ORDER BY name), 'none') FROM want;
+    COMMIT;
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: guacamole-db
+  annotations:
+    # Jobs are immutable; let Flux replace it when the spec changes.
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      annotations:
+        # The script is a ConfigMap, which Flux doesn't see in the Job's spec:
+        # bump this with every change to it, so the Job is replaced and runs.
+        homelab/script-run: "1"
+    spec:
+      restartPolicy: OnFailure
+      # PostgreSQL and the preloaded vishnefske/postgres image are on the Wyse.
+      nodeSelector: { kubernetes.io/hostname: wyse }
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # The connections Secret's file is mode 0440, group 1000: readable by
+        # the db container (uid 1000) and nothing else.
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # The schema that matches the web app, from the web app's own image.
+        - name: schema
+          image: docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
+          imagePullPolicy: IfNotPresent
+          command: [cp, /opt/guacamole/extensions/guacamole-auth-jdbc/postgresql/schema/001-create-schema.sql, /schema/]
+          volumeMounts:
+            - { name: schema, mountPath: /schema }
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+      containers:
+        - name: db
+          # Has psql 17 and bash (the same image as postgres.yaml).
+          image: vishnefske/postgres:set-in-kustomization
+          imagePullPolicy: Never
+          command: [bash, /scripts/db.sh]
+          env:
+            - { name: HOME, value: /tmp }
+            # The image tag above and in guacamole.yaml; bump all three together.
+            - { name: GUAC_VERSION, value: "1.6.0" }
+            - { name: OWNER_EMAIL, value: "${POMODORO_OWNER_EMAIL}" }
+            - name: POSTGRES_USER
+              valueFrom: { secretKeyRef: { name: db-credentials, key: POSTGRES_USER } }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: db-credentials, key: POSTGRES_PASSWORD } }
+            - name: GUACAMOLE_DB_NAME
+              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_NAME } }
+            - name: GUACAMOLE_DB_USER
+              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_USER } }
+            - name: GUACAMOLE_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: db-credentials, key: GUACAMOLE_DB_PASSWORD } }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: schema, mountPath: /schema, readOnly: true }
+            - { name: connections, mountPath: /connections, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+      volumes:
+        - name: scripts
+          configMap: { name: guacamole-db }
+        - name: schema
+          emptyDir: { sizeLimit: 1Mi }
+        - name: connections
+          secret: { secretName: guacamole-connections, optional: true, defaultMode: 0440 }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
