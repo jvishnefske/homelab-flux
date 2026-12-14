@@ -33,7 +33,8 @@ never() { # never NAME COMMAND...: ok when the command fails
   if "$@"; then bad "$name"; else ok "$name"; fi
 }
 check() { # check NAME EXPECTED ACTUAL
-  if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2], got [$3]"; fi
+  local name=$1 expected=$2 actual=$3
+  if [[ "$expected" == "$actual" ]]; then ok "$name"; else bad "$name: expected [$expected], got [$actual]"; fi
 }
 
 # The two ConfigMap keys, as the Job mounts them (a block scalar indented 4).
@@ -43,7 +44,7 @@ for key in db.sh sync.sql; do
     $0 == key { on = 1; next }
     on && /^ {0,3}[^ ]/ { exit }
     on { sub(/^    /, ""); print }' "$manifest" > "$work/scripts/$key"
-  [ -s "$work/scripts/$key" ] || { echo "no $key in $manifest" >&2; exit 1; }
+  [[ -s "$work/scripts/$key" ]] || { echo "no $key in $manifest" >&2; exit 1; }
 done
 
 curl --proto =https -fsSL "$schema_url" -o "$work/001-create-schema.sql"
@@ -64,7 +65,7 @@ export CONNECTIONS="$work/none.json"
 owner=owner@example.org
 
 job() { bash "$work/scripts/db.sh" > "$work/out" 2>&1; }
-q() { PGPASSWORD=supersecret psql -X -qtA -v ON_ERROR_STOP=1 -U super -d pond -c "$1"; }
+q() { local sql=$1; PGPASSWORD=supersecret psql -X -qtA -v ON_ERROR_STOP=1 -U super -d pond -c "$sql"; }
 
 # --- first run: database, schema, the owner
 if job; then ok "first run"; else bad "first run"; cat "$work/out"; exit 1; fi
@@ -123,7 +124,10 @@ if job; then ok "connections run"; else bad "connections run"; cat "$work/out"; 
 holds "names logged" grep -q '^connections: lab, office$' "$work/out"
 never "no password logged" grep -qF -e "$pw1" -e two "$work/out"
 check "two connections" "lab,office" "$(q "SELECT string_agg(connection_name, ',' ORDER BY connection_name) FROM guacamole_connection")"
-p() { q "SELECT parameter_value FROM guacamole_connection_parameter p JOIN guacamole_connection c USING (connection_id) WHERE c.connection_name = '$1' AND p.parameter_name = '$2'"; }
+p() { # p CONNECTION PARAMETER
+  local connection=$1 parameter=$2
+  q "SELECT parameter_value FROM guacamole_connection_parameter p JOIN guacamole_connection c USING (connection_id) WHERE c.connection_name = '$connection' AND p.parameter_name = '$parameter'"
+}
 check "password stored exactly" "$pw1" "$(p office password)"
 check "port given" 5900 "$(p office port)"
 check "port defaults to 5900" 5900 "$(p lab port)"
@@ -184,4 +188,4 @@ if GUACAMOLE_VERSION=1.6.1 job; then bad "version mismatch accepted"; else ok "v
 holds "mismatch explains itself" grep -q "apply the image's upgrade SQL" "$work/out"
 
 echo "$fails failure(s)"
-[ "$fails" -eq 0 ]
+[[ "$fails" -eq 0 ]]
