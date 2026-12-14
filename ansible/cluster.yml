@@ -11,9 +11,12 @@
 #   updates-dictionary     its `<user>:<password>` lines, one per Zenoh user
 #   updates-server.cred    mw-updates' own line of that dictionary
 #   vishnefske-realm.json  Keycloak realm to import (optional, no users)
+#   guacamole-connections.json  Guacamole's VNC connections (optional; see
+#                          apps/vishnefske/GUACAMOLE.md, never committed)
 #
 # Overrides: SECRETS_DIR / KUBECONFIG env vars, or -e secrets_dir=… -e kubeconfig=…;
-# -e restart=false to skip rollout restarts; -e show_secrets=true to log values.
+# -e restart=false to skip rollout restarts and Job reruns; -e show_secrets=true
+# to log values.
 #
 # One-node cluster (clusters/homelab-edge: apu2 alone, edge only):
 #   cd ansible && KUBECONFIG=<apu2's k3s.yaml> ansible-playbook cluster.yml -e single_node=true --check --diff
@@ -38,6 +41,8 @@
 
     # Secret key: secrets.env key (env), or file in secrets_dir (files).
     # restarts: Deployments in `ns` to roll when the Secret changes.
+    # reruns: Jobs in `ns` to delete when the Secret changes, so that Flux
+    #   makes them again (at its next reconcile, or `just <job>` now).
     secrets:
       - name: cluster-vars # Flux postBuild substitution
         edge: true
@@ -59,7 +64,13 @@
           GERRIT_DB_NAME: GERRIT_DB_NAME
           GERRIT_DB_USER: GERRIT_DB_USER
           GERRIT_DB_PASSWORD: GERRIT_DB_PASSWORD
-        restarts: [postgres, keycloak, gitea]
+          # Created by the guacamole-db Job, not by postgres's DATABASES list
+          # (apps/vishnefske/guacamole-db.yaml says why).
+          GUACAMOLE_DB_NAME: GUACAMOLE_DB_NAME
+          GUACAMOLE_DB_USER: GUACAMOLE_DB_USER
+          GUACAMOLE_DB_PASSWORD: GUACAMOLE_DB_PASSWORD
+        restarts: [postgres, keycloak, gitea, guacamole]
+        reruns: [guacamole-db]
       - name: keycloak
         env:
           KC_BOOTSTRAP_ADMIN_USERNAME: KC_BOOTSTRAP_ADMIN_USERNAME
@@ -100,6 +111,15 @@
           GF_SECURITY_ADMIN_PASSWORD: GRAFANA_ADMIN_PASSWORD
           GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: OIDC_GRAFANA_SECRET
         restarts: [grafana]
+      # Secret guacamole (Keycloak client secret, oauth2-proxy cookie key):
+      # made in the cluster by the guacamole-secrets Job, not here.
+      # Guacamole's connections, read by the guacamole-db Job: host, port and
+      # VNC password per desktop. Optional; the Job leaves connections alone
+      # while the Secret doesn't exist.
+      - name: guacamole-connections
+        if_file: guacamole-connections.json
+        files: { guacamole-connections.json: guacamole-connections.json }
+        reruns: [guacamole-db]
 
     # Owned by `sudo edge-ca` on the Wyse: only verified here, never written.
     external_secrets:
@@ -145,6 +165,25 @@
                   kubectl.kubernetes.io/restartedAt: "{{ now(utc=true).isoformat() }}"
       loop: "{{ restart_queue | default([]) | unique }}"
       when: restart | bool
+
+    # A Job is immutable and runs once; deleting it lets Flux run it again
+    # with the new Secret.
+    - name: Rerun Jobs whose Secrets changed
+      kubernetes.core.k8s:
+        state: absent
+        api_version: batch/v1
+        kind: Job
+        namespace: "{{ ns }}"
+        name: "{{ item }}"
+        delete_options: { propagationPolicy: Background }
+      loop: "{{ rerun_queue | default([]) | unique }}"
+      when: restart | bool
+
+    - name: Jobs Flux will run again
+      ansible.builtin.debug:
+        msg: "deleted Job {{ item }}: Flux makes it again at its next reconcile; `just {{ item }}` does it now"
+      loop: "{{ rerun_queue | default([]) | unique }}"
+      when: restart | bool and not ansible_check_mode
 
     - name: Read edge-ca Secrets
       when: not single_node | bool
