@@ -18,6 +18,14 @@ Manifests: `pond.yaml` (the app), `pond-secrets.yaml` (Keycloak
 client, role, Secret), `pond-db.yaml` (database, user, connections),
 `pond/` (the example connections file, the DB test).
 
+**Optional, off by default: Cloudflare in front.** The opt-in
+`cloudflare-tunnel` component serves Pond through a Cloudflare Tunnel
+instead of the router's port forward. It adds Cloudflare Access (a one-time
+PIN to the owner's e-mail) as a gate before Keycloak, and makes Pond's
+Traefik routes LAN-only. [CLOUDFLARE.md](CLOUDFLARE.md) has the design, the
+privacy trade-off, the steps and the way back. Everything below describes
+the default path.
+
 ## Design
 
 ```
@@ -377,6 +385,8 @@ connected.
    override `pond.<SITE_HOST> → 192.168.1.185` (the APU2, the router's
    target) in the router's or Pi-hole's local DNS. That is the same answer
    the cluster's CoreDNS gives (`infrastructure/configs/coredns-custom.yaml`).
+   With the Cloudflare option on, `pond.` works from the home Wi-Fi as
+   well (it goes out to Cloudflare); `auth.` still needs the override.
 4. **Inside a session (Guacamole's touch UI):**
    - **The menu**: swipe right from the left edge of the screen (on a
      keyboard, Ctrl+Alt+Shift). It has *Input method* and *Mouse

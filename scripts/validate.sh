@@ -2,9 +2,10 @@
 # What the `validate` check runs: build every path a Flux Kustomization in
 # clusters/homelab applies, substitute placeholder cluster-vars the way Flux
 # does, and check the objects against the Kubernetes and CRD schemas. Then
-# Then lint every shell script -- the ones carried in a ConfigMap and the
-# repository's own -- and syntax-check the Ansible playbook. Needs
-# kustomize, kubeconform, shellcheck, python3
+# Then build the opt-in cloudflare-tunnel component as if it were on, lint
+# every shell script -- the ones carried in a ConfigMap and the
+# repository's own -- run the offline tests, and syntax-check the Ansible
+# playbook. Needs kustomize, kubeconform, shellcheck, jq, python3
 # with PyYAML and ansible-playbook (with ansible/requirements.yml) on PATH.
 #
 #   scripts/validate.sh            # from anywhere in the checkout
@@ -70,6 +71,61 @@ for v in $(grep -rhoE '\$\{[A-Z_]+' "$repo/apps/vishnefske/site.yaml" "$repo/app
   grep -q "^$v=" "$repo/scripts/ci-cluster-vars.env" || { echo "   edge uses \${$v}, not in ci-cluster-vars.env"; status=1; }
 done
 
+# The opt-in cloudflare-tunnel component (apps/vishnefske/CLOUDFLARE.md). No
+# Flux path includes it until the owner turns it on, so the loop above never
+# builds it: build the apps, and the edge, with it on, and check that turning
+# it on adds what it should and only that.
+echo "== apps with the cloudflare-tunnel component on"
+k="$work/src/apps/vishnefske/kustomization.yaml"
+if ! grep -qx 'components: \[admin-tpm\]' "$k"; then
+  echo "   the components: line of apps/vishnefske/kustomization.yaml changed; update this check"; status=1
+else
+  sed -i 's/^components: \[admin-tpm\]$/components: [admin-tpm, cloudflare-tunnel]/' "$k"
+  for path in apps/vishnefske overlays/edge/apps; do
+    out="$work/cf-${path//\//-}.yaml"
+    if kustomize build "$work/src/$path" > "$out.raw" &&
+      $subst subst "$repo/scripts/ci-cluster-vars.env" < "$out.raw" > "$out"; then
+      kubeconform -strict -summary -ignore-missing-schemas \
+        -schema-location default -schema-location "$catalog" "$out" || status=1
+    else
+      status=1
+    fi
+  done
+  # On the edge the component must change nothing at all.
+  if [[ -s "$work/cf-overlays-edge-apps.yaml" ]]; then
+    $subst objects < "$work/cf-overlays-edge-apps.yaml" | sort > "$work/cf-edge.objects"
+    diff -u "$work/edge-apps.allowed" "$work/cf-edge.objects" ||
+      { echo "   with the component on, the edge apps differ from overlays/edge/allowed-objects.txt"; status=1; }
+  fi
+  python3 - "$work/homelab-apps.yaml" "$work/cf-apps-vishnefske.yaml" <<'PY' || status=1
+import sys, yaml
+def objs(p):
+    return {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(open(p)) if d}
+off, on = objs(sys.argv[1]), objs(sys.argv[2])
+bad = []
+want_new = {("Deployment", "cloudflared"), ("NetworkPolicy", "cloudflared"),
+            ("NetworkPolicy", "pond-from-cloudflared"), ("Middleware", "pond-lan-only")}
+if any(k in off for k in want_new):
+    bad.append("the component's objects exist with it off: it is not opt-in any more")
+if set(on) - set(off) != want_new:
+    bad.append(f"it adds {sorted(set(on) - set(off))}, expected {sorted(want_new)}")
+if set(off) - set(on):
+    bad.append(f"it removes {sorted(set(off) - set(on))}")
+mw = "traefik.ingress.kubernetes.io/router.middlewares"
+for name in ("pond", "pond-login"):
+    base = off[("Ingress", name)]["metadata"]["annotations"][mw]
+    got = on[("Ingress", name)]["metadata"]["annotations"][mw]
+    if got != "vishnefske-pond-lan-only@kubernetescrd," + base:
+        bad.append(f"Ingress {name}: middlewares {got!r}, expected the LAN-only one, then pond.yaml's {base!r}")
+for k in set(on) & set(off):
+    if on[k] != off[k] and k not in {("Ingress", "pond"), ("Ingress", "pond-login")}:
+        bad.append(f"it changes {k[0]}/{k[1]}")
+for b in bad:
+    print("   " + b)
+sys.exit(1 if bad else 0)
+PY
+fi
+
 # Shell scripts that live in a ConfigMap and are run by a Job (keycloak-config,
 # admin-secrets, express-secrets, ...). They are the part of this repo that
 # actually executes, and nothing else here looks at them: a typo reaches the
@@ -122,6 +178,10 @@ fi
 # own tests, against a fake Keycloak and a fake backend, over real sockets.
 echo "== fbot-stream proxy tests"
 python3 -B -m unittest discover -s "$repo/apps/vishnefske/fbot-stream" || status=1
+
+# The Cloudflare scripts, offline, against a stub curl: no API is called.
+echo "== cloudflare scripts against a stub curl"
+"$repo/scripts/cloudflare-test.sh" || status=1
 
 echo "== ansible/cluster.yml"
 (cd "$repo/ansible" && ansible-playbook --syntax-check cluster.yml) || status=1

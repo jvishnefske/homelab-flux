@@ -37,6 +37,7 @@ unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 | `fbot-stream` | vishnefske | `SESSION_SECRET` (random), `OIDC_CLIENT_SECRET` (Keycloak client `fbot-stream`); made in the cluster by the `fbot-stream-secrets` Job, which also makes the client. Not from `secrets.env` | fbot-stream |
 | `pond` | vishnefske | `OIDC_CLIENT_SECRET` (Keycloak client `pond`), `COOKIE_SECRET` (random, oauth2-proxy's cookie key); made in the cluster by the `pond-secrets` Job, which also makes the client and its role `pond:owner` on the owner. Not from `secrets.env` | pond (its oauth2-proxy) |
 | `pond-connections` | vishnefske | `pond-connections.json` (file in the secrets directory: each desktop's name, LAN address, port, VNC password; optional) | the `pond-db` Job ([POND.md](POND.md)) |
+| `cloudflared` | vishnefske | `TUNNEL_TOKEN` (the Cloudflare Tunnel `pond`'s token, from `scripts/cloudflare-tunnel.sh --print-token`; secrets.env `CLOUDFLARE_TUNNEL_TOKEN`, made only when that key is there). Only with the opt-in `cloudflare-tunnel` component; after a rotation, `kubectl -n vishnefske rollout restart deploy/cloudflared` (the playbook doesn't restart it: the Deployment may not exist) | cloudflared ([CLOUDFLARE.md](CLOUDFLARE.md)) |
 | `zenohd-tls` | vishnefske | `ca` (the mesh CA), `cert`, `key` (the router's); issued from the SoftHSM mesh CA (`scripts/zenoh-pki.sh server` in middleware), created with `kubectl create secret generic zenohd-tls --from-file=...`, never committed | mesh-zenohd ([MESH.md](MESH.md)) |
 | `updates-zenoh` | vishnefske | `config.json5`, `dictionary`, `credentials`, `ROOT_KEY` (secrets.env `MW_UPDATES_ROOT_KEY`) | updates-zenohd, mw-updates |
 
@@ -83,6 +84,12 @@ user means regenerating both `updates-dictionary` and
   off), its client role `pond:owner` on the owner and nobody else, and
   Secret `pond` come from the `pond-secrets` Job: nothing to create
   by hand, and `just pond-secrets` reruns it.
+- **Pond through Cloudflare (optional)**: [CLOUDFLARE.md](CLOUDFLARE.md).
+  The Cloudflare side is made by `scripts/cloudflare-access.sh` and
+  `scripts/cloudflare-tunnel.sh` from an API token in the shell, never from a
+  file in git. The tunnel token goes in `secrets.env` as
+  `CLOUDFLARE_TUNNEL_TOKEN` (the playbook makes Secret `cloudflared`), or
+  straight into the cluster with `--print-token | kubectl create secret`.
 - **Grafana → Keycloak login**: create a confidential client `grafana` in the
   `vishnefske` realm with redirect `https://grafana.<SITE_HOST>/login/generic_oauth`;
   its secret goes in `secrets.env` as `OIDC_GRAFANA_SECRET`, with

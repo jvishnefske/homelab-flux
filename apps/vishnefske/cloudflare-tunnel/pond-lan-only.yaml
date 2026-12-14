@@ -1,0 +1,23 @@
+# With the tunnel on, Traefik serves pond.${SITE_HOST} to the LAN only, so
+# the router's port forward (which stays, for auth. and the other hosts) is
+# not a way around Cloudflare Access. Anything else gets 403 before
+# oauth2-proxy sees it.
+#
+# The source is the TCP peer, not X-Forwarded-For (no ipStrategy), so a
+# client can't claim a LAN address. It is the real client because Traefik's
+# Service has externalTrafficPolicy Local (infrastructure/controllers/
+# traefik-config.yaml). If that ever stopped holding, peers would show up as
+# pod addresses (10.42.x), which are deliberately NOT allowed here: the LAN
+# path would break (403) rather than the internet getting in.
+#
+# The ACME HTTP-01 solver Ingress that cert-manager makes for pond-tls is a
+# separate router without this middleware, so renewals still work (over the
+# tunnel: ../CLOUDFLARE.md, "Certificates").
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: pond-lan-only
+spec:
+  ipAllowList:
+    # The home LAN (the Wyse is 192.168.1.143, the APU2 192.168.1.185).
+    sourceRange: ["192.168.1.0/24"]
