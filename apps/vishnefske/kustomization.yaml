@@ -29,7 +29,9 @@ resources:
   - monitoring.yaml
   - mesh
   - updates.yaml
-# TPM signing for board enrolment (ADMIN-TPM.md).
+# TPM signing for board enrolment (ADMIN-TPM.md). Opt-in, off: Pond through
+# Cloudflare Tunnel + Access instead of the port forward, turned on by adding
+# cloudflare-tunnel to this list (CLOUDFLARE.md has the steps, in order).
 components: [admin-tpm]
 # Grafana's provisioned dashboards. Names are fixed (no hash suffix) so the
 # Grafana Deployment can mount them by name.

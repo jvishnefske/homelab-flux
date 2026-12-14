@@ -24,7 +24,8 @@
 # Trusting a header is only safe if nothing but oauth2-proxy can send one, so
 # Tomcat listens on 127.0.0.1 only (entrypoint.d/800 below; oauth2-proxy is in
 # the same pod) and the NetworkPolicy admits Traefik to :4180 and nothing to
-# anything else. oauth2-proxy deletes client-sent X-Forwarded-Email (any
+# anything else (with the opt-in cloudflare-tunnel component, cloudflared
+# too, to :4180 only; CLOUDFLARE.md). oauth2-proxy deletes client-sent X-Forwarded-Email (any
 # case, `_` for `-`) before it sets its own (skip-auth-strip-headers).
 #
 # Second gate, in Guacamole: POSTGRESQL_USER_REQUIRED, and the database has
@@ -258,7 +259,8 @@ spec:
             - { name: OAUTH2_PROXY_SKIP_AUTH_STRIP_HEADERS, value: "true" }
             - { name: OAUTH2_PROXY_PASS_ACCESS_TOKEN, value: "false" }
             - { name: OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS, value: "false" }
-            # Traefik is the only peer (NetworkPolicy); trust its
+            # Traefik is the only peer (NetworkPolicy), or cloudflared
+            # with the opt-in cloudflare-tunnel component; trust their
             # X-Forwarded-* from the pod network and nothing else.
             - { name: OAUTH2_PROXY_REVERSE_PROXY, value: "true" }
             - { name: OAUTH2_PROXY_TRUSTED_PROXY_IPS, value: "10.42.0.0/16" }
@@ -349,7 +351,9 @@ spec:
       ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
 ---
 # Only oauth2-proxy's port, and only from Traefik (k3s runs it in
-# kube-system). Tomcat is on loopback and has no pod-network port at all.
+# kube-system; the opt-in cloudflare-tunnel component adds cloudflared with
+# its own policy, pond-from-cloudflared). Tomcat is on loopback and has no
+# pod-network port at all.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

@@ -107,7 +107,7 @@ through cert-manager, and Traefik routes by host. Manifests are in
 | `timer` | Pomodoro timer | Keycloak (client `pomodoro`), owner only; anyone can watch | `pomodoro.yaml` |
 | `fbot` | the factorio-bot's live run as an HLS stream, proxied from the bot host (192.168.1.148:8097, outside the cluster, hand-set endpoint) | Keycloak (client `fbot-stream`), owner only; nothing is public | `fbot-stream.yaml`, `fbot-stream-secrets.yaml`, `fbot-stream/` |
 | `admin` | middleware admin console: NATS channels, mTLS certificate requests and board enrolment | Keycloak (client `admin`), owner only | `admin.yaml` |
-| `pond` | Pond, which is Apache Guacamole: the owner's LAN desktops (VNC) in the browser, for the phone; guacd and Guacamole on the Wyse | Keycloak through oauth2-proxy (client `pond`, code flow + PKCE), owner only (role `pond:owner`); nothing of Pond is reachable before that | `pond.yaml`, `pond-secrets.yaml`, `pond-db.yaml`, [POND.md](apps/vishnefske/POND.md) |
+| `pond` | Pond, which is Apache Guacamole: the owner's LAN desktops (VNC) in the browser, for the phone; guacd and Guacamole on the Wyse | Keycloak through oauth2-proxy (client `pond`, code flow + PKCE), owner only (role `pond:owner`); nothing of Pond is reachable before that. Optionally (off by default) behind Cloudflare Tunnel + Access instead of the port forward: a one-time PIN to the owner's e-mail first | `pond.yaml`, `pond-secrets.yaml`, `pond-db.yaml`, [POND.md](apps/vishnefske/POND.md); the option: `cloudflare-tunnel/`, [CLOUDFLARE.md](apps/vishnefske/CLOUDFLARE.md) |
 | `grafana` | Grafana, with the pub/sub dashboard (`grafana/pubsub.json`) | Keycloak (client `grafana`), owner only | `monitoring.yaml` |
 | `nats` | NATS over websocket, for browsers | NATS's own config (`nats-config` Secret) | `nats.yaml` |
 | `pubsub` | edge pub/sub: NATS over mutual TLS (TLS passthrough, `:443`) | client certificate from the edge CA | `pubsub.yaml`, [PUBSUB.md](apps/vishnefske/PUBSUB.md) |
@@ -184,7 +184,8 @@ Upstream images are pinned by tag (some also by digest) and pulled on first
 use (`imagePullPolicy: IfNotPresent`): Prometheus and Grafana from Docker Hub;
 Pond's Guacamole and guacd (Docker Hub) and oauth2-proxy (quay.io), by digest;
 the `admin-secrets` Job's image pinned by digest; and, with `admin-tpm/`,
-`squat/generic-device-plugin`.
+`squat/generic-device-plugin`; and, with `cloudflare-tunnel/`,
+`cloudflare/cloudflared` (Docker Hub), by digest.
 
 ## Secrets
 
