@@ -64,7 +64,10 @@ branch -> PR -> validate (required) -> automerge -> main
 - **Flux upgrades:** don't rerun `flux bootstrap`, which would bring back the
   GitRepository and its deploy key. Regenerate the components in a PR:
   `flux install --version=<v> --export > clusters/homelab/flux-system/gotk-components.yaml`,
-  and bump the Flux version pinned in `publish.yml` and `rollback.yml`.
+  then `scripts/flux-rbac-explicit.py write clusters/homelab/flux-system/gotk-components.yaml`
+  (it replaces the wildcard RBAC of the Flux ClusterRoles with explicit lists;
+  update its `UPSTREAM_PLURALS` from the new release's CRDs first), and bump
+  the Flux version pinned in `publish.yml` and `rollback.yml`.
 
 ## Single-node entry point (`clusters/homelab-edge`)
 
