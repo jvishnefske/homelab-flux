@@ -34,7 +34,6 @@ import re
 import secrets
 import sys
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -301,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             tokens = exchange_code(cfg, code, pending["verifier"])
             claims = id_token_claims(tokens["id_token"])
-        except (OSError, ValueError, KeyError, IndexError, urllib.error.URLError) as exc:
+        except (OSError, ValueError, KeyError, IndexError) as exc:
             sys.stderr.write(f"token exchange failed: {exc!r}\n")
             return self.reply(502, "login failed: Keycloak did not answer\n", {"Set-Cookie": done})
         why = check_id_token(cfg, claims, pending["nonce"])
