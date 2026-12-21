@@ -87,7 +87,8 @@ fi
 # WANT. A missing or null list counts as [], a missing boolean as false;
 # policies compare by id and precedence.
 matches() {
-  jq -e --argjson w "$1" '
+  local want=$1
+  jq -e --argjson w "$want" '
     . as $c
     | ($c | if has("policies") then .policies = [(.policies // [])[] | {id, precedence}] else . end) as $c
     | all($w | to_entries[];

@@ -83,7 +83,10 @@ if $DRY_RUN; then log "dry run: reading only; every change is printed and none i
 # only_name NAME: keep the records (stdin) of exactly NAME. The API's name=
 # filter should already do that; this makes sure a record of another name
 # can never be deleted below, whatever the API returns.
-only_name() { jq -c --arg n "$1" '[.[] | select(.name == $n)]'; }
+only_name() {
+  local name=$1
+  jq -c --arg n "$name" '[.[] | select(.name == $n)]'
+}
 
 # describe RECORDS: one line per DNS record, for the log.
 describe() {

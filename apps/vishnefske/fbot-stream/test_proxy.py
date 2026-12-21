@@ -466,8 +466,9 @@ class ConfigCase(unittest.TestCase):
                 proxy.Config.from_env({**self.ENV, **change})
         with self.assertRaises(ValueError):
             proxy.Config.from_env({**self.ENV, "BACKEND_URL": "https://fbot-source"})
+        missing_secret = {k: v for k, v in self.ENV.items() if k != "OIDC_CLIENT_SECRET"}
         with self.assertRaises(KeyError):
-            proxy.Config.from_env({k: v for k, v in self.ENV.items() if k != "OIDC_CLIENT_SECRET"})
+            proxy.Config.from_env(missing_secret)
 
     def test_cookie_parsing_and_signing_edge_cases(self):
         self.assertEqual(proxy.parse_cookies("a=1; b=2=3; junk"), {"a": "1", "b": "2=3"})

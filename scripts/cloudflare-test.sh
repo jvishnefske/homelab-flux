@@ -48,13 +48,23 @@ scenario() {
   echo "# scenario $sc: $1"
   fixture GET /accounts/acc/access/organizations "$(one '{"name":"home","auth_domain":"hometeam.cloudflareaccess.com"}')"
 }
-fixture() { printf '%s\n' "$3" >"$STUB_DIR/r/$(printf '%s %s' "$1" "$2" | tr -c 'A-Za-z0-9' '_')"; }
+readonly TUNNEL_LIST_PATH='/accounts/acc/cfd_tunnel?name=pond&is_deleted=false'
+readonly MSG_EXITS_ZERO='exits 0'
+readonly MSG_EXITS_NONZERO='exits non-zero'
+readonly MSG_NO_CHANGES='changes nothing'
+
+fixture() {
+  local method=$1 path=$2 body=$3
+  printf '%s\n' "$body" >"$STUB_DIR/r/$(printf '%s %s' "$method" "$path" | tr -c 'A-Za-z0-9' '_')"
+}
 one() { printf '{"success":true,"result":%s}' "$1"; }
 list() { printf '{"success":true,"result":%s,"result_info":{"page":1,"total_pages":1}}' "$1"; }
 page1() { printf '%s?per_page=50&page=1' "$1"; }
 run() {
+  local script=$1
+  shift
   set +e
-  "$repo/scripts/$1" "${@:2}" >"$STUB_DIR/out" 2>"$STUB_DIR/err"
+  "$repo/scripts/$script" "$@" >"$STUB_DIR/out" 2>"$STUB_DIR/err"
   status=$?
   set -e
 }
@@ -62,12 +72,15 @@ run() {
 # Assertions.
 succeeded() { [[ $status -eq 0 ]]; }
 failed() { [[ $status -ne 0 ]]; }
-said() { grep -qF -- "$1" "$STUB_DIR/err"; }
-called() { grep -qxF -- "$1" "$STUB_DIR/calls"; }
+said() { local needle=$1; grep -qF -- "$needle" "$STUB_DIR/err"; }
+called() { local call=$1; grep -qxF -- "$call" "$STUB_DIR/calls"; }
 no_mutations() { ! grep -vq '^GET ' "$STUB_DIR/calls"; }
-mutations_are() { [[ $(grep -v '^GET ' "$STUB_DIR/calls" || true) == "$1" ]]; }
+mutations_are() { local expected=$1; [[ $(grep -v '^GET ' "$STUB_DIR/calls" || true) == "$expected" ]]; }
 # body METHOD PATH JQ: the JQ test holds for the body sent with that call.
-body() { jq -se --arg m "$1" --arg p "$2" "[.[] | select(.m == \$m and .p == \$p) | .b] | length == 1 and (.[0] | $3)" "$STUB_DIR/bodies" >/dev/null; }
+body() {
+  local method=$1 path=$2 expr=$3
+  jq -se --arg m "$method" --arg p "$path" "[.[] | select(.m == \$m and .p == \$p) | .b] | length == 1 and (.[0] | $expr)" "$STUB_DIR/bodies" >/dev/null
+}
 token_hidden() {
   ! grep -qF -- "$TOKEN" "$STUB_DIR/out" "$STUB_DIR/err" "$STUB_DIR/argv" &&
     ! grep -qF -- "$TUNNEL_TOKEN" "$STUB_DIR/err" "$STUB_DIR/argv"
@@ -102,7 +115,7 @@ home_a='{"id":"a-home","type":"A","name":"pond.example.com","content":"203.0.113
 
 scenario "access, --dry-run on an empty account"
 run cloudflare-access.sh --dry-run
-check "exits 0" succeeded
+check "$MSG_EXITS_ZERO" succeeded
 check "sends nothing but GETs" no_mutations
 check "would create the One-time PIN login" said "login: One-time PIN: create"
 check "would create the owner policy" said 'policy "Pond: the owner only": create'
@@ -115,7 +128,7 @@ check "keeps the token out of argv and output" token_hidden
 
 scenario "access, for real on an empty account"
 run cloudflare-access.sh
-check "exits 0" succeeded
+check "$MSG_EXITS_ZERO" succeeded
 check "creates the login, two policies and two apps, in that order" mutations_are "POST /accounts/acc/access/identity_providers
 POST /accounts/acc/access/policies
 POST /accounts/acc/access/policies
@@ -142,8 +155,8 @@ check "keeps the token out of argv and output" token_hidden
 scenario "access, again on a converged account"
 access_converged
 run cloudflare-access.sh
-check "exits 0" succeeded
-check "changes nothing" no_mutations
+check "$MSG_EXITS_ZERO" succeeded
+check "$MSG_NO_CHANGES" no_mutations
 check "says the login is unchanged" said "login: One-time PIN (otp1): unchanged"
 check "says the Pond app is unchanged" said "app pond.example.com (a1): unchanged"
 check "says the ACME app is unchanged" said "app pond.example.com/.well-known/acme-challenge (a2): unchanged"
@@ -167,7 +180,7 @@ check "the policy is the owner only again" body PUT /accounts/acc/access/policie
 scenario "access, with ACCESS_IDP_ID naming the owner's own login"
 fixture GET "$(page1 /accounts/acc/access/identity_providers)" "$(list '[{"id":"gh1","type":"github"}]')"
 ACCESS_IDP_ID=gh1 run cloudflare-access.sh
-check "exits 0" succeeded
+check "$MSG_EXITS_ZERO" succeeded
 check "creates no One-time PIN login" bash -c "! grep -q identity_providers <(grep -v '^GET' '$STUB_DIR/calls')"
 check "requires that login" jq -se '[.[] | select(.p == "/accounts/acc/access/apps" and .b.domain == "pond.example.com") | .b.allowed_idps] == [["gh1"]]' "$STUB_DIR/bodies"
 check "the owner policy requires it too" jq -se '[.[] | select(.b.name == "Pond: the owner only") | .b.require] == [[{login_method: {id: "gh1"}}]]' "$STUB_DIR/bodies"
@@ -177,13 +190,13 @@ check "refuses an ACCESS_IDP_ID the account lacks" failed
 scenario "access, the API refuses"
 fixture GET /accounts/acc/access/organizations '{"success":false,"errors":[{"code":9109,"message":"Unauthorized to access requested resource"}]}'
 run cloudflare-access.sh
-check "exits non-zero" failed
+check "$MSG_EXITS_NONZERO" failed
 check "shows Cloudflare's error" said "9109: Unauthorized to access requested resource"
 check "keeps the token out of argv and output" token_hidden
 
 scenario "access, without OWNER_EMAIL"
 OWNER_EMAIL='' run cloudflare-access.sh
-check "exits non-zero" failed
+check "$MSG_EXITS_NONZERO" failed
 check "names the missing variable" said "OWNER_EMAIL is not set"
 check "calls nothing" bash -c "[[ ! -s '$STUB_DIR/calls' ]]"
 
@@ -191,15 +204,15 @@ check "calls nothing" bash -c "[[ ! -s '$STUB_DIR/calls' ]]"
 
 scenario "tunnel, before Access exists"
 run cloudflare-tunnel.sh
-check "exits non-zero" failed
+check "$MSG_EXITS_NONZERO" failed
 check "says to run cloudflare-access.sh first" said "run scripts/cloudflare-access.sh first"
-check "changes nothing" no_mutations
+check "$MSG_NO_CHANGES" no_mutations
 
 scenario "tunnel, --dry-run: no tunnel yet, pond has its DNS-only A record"
 access_converged
 fixture GET "$(page1 /zones/zone/dns_records?name=pond.example.com)" "$(list "[$home_a]")"
 run cloudflare-tunnel.sh --dry-run
-check "exits 0" succeeded
+check "$MSG_EXITS_ZERO" succeeded
 check "sends nothing but GETs" no_mutations
 check "would create the tunnel" said "tunnel pond: create (remotely managed)"
 check "would set the routes" said "tunnel routes: set"
@@ -211,7 +224,7 @@ scenario "tunnel, for real: no tunnel yet, pond has its DNS-only A record"
 access_converged
 fixture GET "$(page1 /zones/zone/dns_records?name=pond.example.com)" "$(list "[$home_a]")"
 run cloudflare-tunnel.sh
-check "exits 0" succeeded
+check "$MSG_EXITS_ZERO" succeeded
 check "creates the tunnel, sets its routes, swaps the A record for the CNAME" mutations_are "POST /accounts/acc/cfd_tunnel
 PUT /accounts/acc/cfd_tunnel/new-1/configurations
 DELETE /zones/zone/dns_records/a-home
@@ -233,13 +246,13 @@ check "touches no other DNS name" bash -c "! grep -E '/dns_records' '$STUB_DIR/c
 
 scenario "tunnel, again when everything is in place, with --print-token"
 access_converged
-fixture GET "$(page1 '/accounts/acc/cfd_tunnel?name=pond&is_deleted=false')" "$(list '[{"id":"t1","name":"pond","config_src":"cloudflare","status":"healthy"}]')"
+fixture GET "$(page1 "$TUNNEL_LIST_PATH")" "$(list '[{"id":"t1","name":"pond","config_src":"cloudflare","status":"healthy"}]')"
 fixture GET /accounts/acc/cfd_tunnel/t1/configurations "$(one "$routes_converged")"
 fixture GET "$(page1 /zones/zone/dns_records?name=pond.example.com)" "$(list '[{"id":"c1","type":"CNAME","name":"pond.example.com","content":"t1.cfargotunnel.com","proxied":true}]')"
 fixture GET /accounts/acc/cfd_tunnel/t1/token "$(one "\"$TUNNEL_TOKEN\"")"
 run cloudflare-tunnel.sh --print-token
-check "exits 0" succeeded
-check "changes nothing" no_mutations
+check "$MSG_EXITS_ZERO" succeeded
+check "$MSG_NO_CHANGES" no_mutations
 check "says the routes are unchanged" said "tunnel routes: unchanged"
 check "says the CNAME is unchanged" said "CNAME t1.cfargotunnel.com (proxied): unchanged"
 check "stdout is exactly the tunnel token" bash -c "[[ \$(cat '$STUB_DIR/out') == '$TUNNEL_TOKEN' ]]"
@@ -247,7 +260,7 @@ check "the tunnel token is not on stderr, the API token nowhere" token_hidden
 
 scenario "tunnel, someone turned the orange cloud off and dropped the Access check"
 access_converged
-fixture GET "$(page1 '/accounts/acc/cfd_tunnel?name=pond&is_deleted=false')" "$(list '[{"id":"t1","name":"pond","config_src":"cloudflare"}]')"
+fixture GET "$(page1 "$TUNNEL_LIST_PATH")" "$(list '[{"id":"t1","name":"pond","config_src":"cloudflare"}]')"
 fixture GET /accounts/acc/cfd_tunnel/t1/configurations "$(one "$(jq -c '.config.ingress[1].originRequest = {} | .config["warp-routing"].enabled = true' <<<"$routes_converged")")"
 fixture GET "$(page1 /zones/zone/dns_records?name=pond.example.com)" "$(list '[{"id":"c1","type":"CNAME","name":"pond.example.com","content":"t1.cfargotunnel.com","proxied":false}]')"
 run cloudflare-tunnel.sh
@@ -259,11 +272,11 @@ check "the record is proxied again" body PATCH /zones/zone/dns_records/c1 '.prox
 
 scenario "tunnel, the API ignores the name filter and returns the whole zone"
 access_converged
-fixture GET "$(page1 '/accounts/acc/cfd_tunnel?name=pond&is_deleted=false')" "$(list '[{"id":"t1","name":"pond","config_src":"cloudflare"}]')"
+fixture GET "$(page1 "$TUNNEL_LIST_PATH")" "$(list '[{"id":"t1","name":"pond","config_src":"cloudflare"}]')"
 fixture GET /accounts/acc/cfd_tunnel/t1/configurations "$(one "$routes_converged")"
 fixture GET "$(page1 /zones/zone/dns_records?name=pond.example.com)" "$(list "[$home_a,{\"id\":\"apex\",\"type\":\"A\",\"name\":\"example.com\",\"content\":\"203.0.113.7\",\"proxied\":false},{\"id\":\"mx\",\"type\":\"MX\",\"name\":\"example.com\",\"content\":\"mail.example.com\"}]")"
 run cloudflare-tunnel.sh
-check "exits 0" succeeded
+check "$MSG_EXITS_ZERO" succeeded
 check "replaces only pond's A record" mutations_are "DELETE /zones/zone/dns_records/a-home
 POST /zones/zone/dns_records"
 fixture GET "$(page1 /zones/zone/dns_records?name=auth.example.com)" "$(list '[{"id":"auth1","type":"A","name":"auth.example.com","content":"203.0.113.7","proxied":false},{"id":"apex","type":"A","name":"example.com","content":"198.51.100.1","proxied":true}]')"
@@ -276,33 +289,33 @@ check "--revert: the copy is auth's address" body POST /zones/zone/dns_records '
 
 scenario "tunnel, someone attached a private-network route to it"
 access_converged
-fixture GET "$(page1 '/accounts/acc/cfd_tunnel?name=pond&is_deleted=false')" "$(list '[{"id":"t1","name":"pond","config_src":"cloudflare"}]')"
+fixture GET "$(page1 "$TUNNEL_LIST_PATH")" "$(list '[{"id":"t1","name":"pond","config_src":"cloudflare"}]')"
 fixture GET /accounts/acc/cfd_tunnel/t1/configurations "$(one "$routes_converged")"
 fixture GET "$(page1 '/accounts/acc/teamnet/routes?tunnel_id=t1&is_deleted=false')" "$(list '[{"id":"r1","network":"10.42.0.0/16","tunnel_id":"t1"}]')"
 run cloudflare-tunnel.sh
-check "exits non-zero" failed
+check "$MSG_EXITS_NONZERO" failed
 check "names the route" said "10.42.0.0/16"
-check "changes nothing" no_mutations
+check "$MSG_NO_CHANGES" no_mutations
 
 scenario "tunnel, a locally-managed tunnel named pond exists"
 access_converged
-fixture GET "$(page1 '/accounts/acc/cfd_tunnel?name=pond&is_deleted=false')" "$(list '[{"id":"t9","name":"pond","config_src":"local"}]')"
+fixture GET "$(page1 "$TUNNEL_LIST_PATH")" "$(list '[{"id":"t9","name":"pond","config_src":"local"}]')"
 run cloudflare-tunnel.sh
-check "exits non-zero" failed
+check "$MSG_EXITS_NONZERO" failed
 check "says why" said "is locally managed"
-check "changes nothing" no_mutations
+check "$MSG_NO_CHANGES" no_mutations
 
 scenario "tunnel, pond has a TXT record a CNAME can't sit beside"
 access_converged
 fixture GET "$(page1 /zones/zone/dns_records?name=pond.example.com)" "$(list "[$home_a,{\"id\":\"txt1\",\"type\":\"TXT\",\"name\":\"pond.example.com\",\"content\":\"v=x\",\"proxied\":false}]")"
 run cloudflare-tunnel.sh
-check "exits non-zero" failed
+check "$MSG_EXITS_NONZERO" failed
 check "says to remove it by hand" said "remove those by hand first"
 check "deletes no DNS record" bash -c "! grep -q '^DELETE' '$STUB_DIR/calls'"
 
 scenario "tunnel, without CF_ZONE_ID"
 CF_ZONE_ID='' run cloudflare-tunnel.sh
-check "exits non-zero" failed
+check "$MSG_EXITS_NONZERO" failed
 check "names the missing variable" said "CF_ZONE_ID is not set"
 check "calls nothing" bash -c "[[ ! -s '$STUB_DIR/calls' ]]"
 
@@ -310,7 +323,7 @@ scenario "tunnel --revert --dry-run"
 fixture GET "$(page1 /zones/zone/dns_records?name=auth.example.com)" "$(list '[{"id":"auth1","type":"A","name":"auth.example.com","content":"203.0.113.7","proxied":false}]')"
 fixture GET "$(page1 /zones/zone/dns_records?name=pond.example.com)" "$(list '[{"id":"c1","type":"CNAME","name":"pond.example.com","content":"t1.cfargotunnel.com","proxied":true}]')"
 run cloudflare-tunnel.sh --revert --dry-run
-check "exits 0" succeeded
+check "$MSG_EXITS_ZERO" succeeded
 check "sends nothing but GETs" no_mutations
 check "would delete the tunnel CNAME" said "delete: CNAME t1.cfargotunnel.com"
 check "would create the DNS-only A record auth has" said "create: A 203.0.113.7 (DNS only)"

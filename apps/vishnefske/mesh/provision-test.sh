@@ -65,7 +65,7 @@ fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
 # report (shellcheck SC2015 on `a && ok || fail`).
 must()   { local m=$1; shift; if "$@" >/dev/null 2>&1; then ok "$m"; else fail "$m"; fi; }
 mustnt() { local m=$1; shift; if "$@" >/dev/null 2>&1; then fail "$m"; else ok "$m"; fi; }
-said()   { grep -qF -- "$1" "$w/out"; }
+said()   { local needle=$1; grep -qF -- "$needle" "$w/out"; }
 
 # ---- the script under test, straight out of the manifest ---------------
 awk '
@@ -80,28 +80,30 @@ grep -q 'waiting for the root ceremony' "$w/mesh-pki.sh" \
 echo "extracted $(wc -l <"$w/mesh-pki.sh") lines of mesh-pki.sh"
 
 # ---- a throwaway three-layer hierarchy, in software --------------------
+readonly ca_key_usage='keyUsage=critical,keyCertSign,cRLSign'
 ca=$w/ca; mkdir -p "$ca"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -days 2 -sha384 \
   -subj "/O=test/CN=test mesh root CA" -keyout "$ca/root.key" -out "$ca/root.crt" \
   -addext "basicConstraints=critical,CA:TRUE,pathlen:1" \
-  -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+  -addext "$ca_key_usage" 2>/dev/null
 # A second root, to prove a chain under the wrong one is reissued.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -days 2 -sha384 \
   -subj "/O=test/CN=other root CA" -keyout "$ca/other-root.key" -out "$ca/other-root.crt" \
   -addext "basicConstraints=critical,CA:TRUE,pathlen:1" \
-  -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+  -addext "$ca_key_usage" 2>/dev/null
 
 # The issuing CA's key. On the Wyse it is in the TPM and mw-pki signs
 # through it; here it is a file and the mw-pki stub signs with openssl.
 openssl ecparam -name prime256v1 -genkey -noout -out "$ca/issuing.key" 2>/dev/null
 openssl req -new -key "$ca/issuing.key" -subj "/O=test/CN=test zenoh CA" -out "$ca/issuing.csr" 2>/dev/null
 issue_ca() { # issue_ca <root-name> <out>
+  local root_name=$1 out_path=$2
   printf '%s\n' 'basicConstraints=critical,CA:TRUE,pathlen:0' \
-    'keyUsage=critical,keyCertSign,cRLSign' \
+    "$ca_key_usage" \
     'extendedKeyUsage=serverAuth,clientAuth' \
     'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid:always' >"$ca/ext"
-  openssl x509 -req -in "$ca/issuing.csr" -CA "$ca/$1.crt" -CAkey "$ca/$1.key" \
-    -CAcreateserial -days 2 -sha384 -extfile "$ca/ext" -out "$2" 2>/dev/null
+  openssl x509 -req -in "$ca/issuing.csr" -CA "$ca/$root_name.crt" -CAkey "$ca/$root_name.key" \
+    -CAcreateserial -days 2 -sha384 -extfile "$ca/ext" -out "$out_path" 2>/dev/null
 }
 issue_ca root "$ca/issuing.crt"
 # A genuinely different issuing CA under the other root: a different key, so
@@ -111,7 +113,7 @@ issue_ca root "$ca/issuing.crt"
 openssl ecparam -name prime256v1 -genkey -noout -out "$ca/issuing2.key" 2>/dev/null
 openssl req -new -key "$ca/issuing2.key" -subj "/O=test/CN=test zenoh CA 2" -out "$ca/issuing2.csr" 2>/dev/null
 printf '%s\n' 'basicConstraints=critical,CA:TRUE,pathlen:0' \
-  'keyUsage=critical,keyCertSign,cRLSign' \
+  "$ca_key_usage" \
   'extendedKeyUsage=serverAuth,clientAuth' \
   'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid:always' >"$ca/ext"
 openssl x509 -req -in "$ca/issuing2.csr" -CA "$ca/other-root.crt" -CAkey "$ca/other-root.key" \
@@ -120,7 +122,7 @@ openssl x509 -req -in "$ca/issuing2.csr" -CA "$ca/other-root.crt" -CAkey "$ca/ot
 openssl req -x509 -new -key "$ca/issuing.key" -days 2 -sha256 \
   -subj "/O=test/CN=test zenoh CA" \
   -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
-  -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "$ca_key_usage" \
   -out "$ca/issuing-selfsigned.crt" 2>/dev/null
 
 # The host's /persist/edge-ca/zenoh, as the pod mounts it.

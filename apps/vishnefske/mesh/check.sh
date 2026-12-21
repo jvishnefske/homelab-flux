@@ -99,7 +99,10 @@ EDGE=${CHECK_EDGE_PORT:-19450}
 sock=$work/run/zenohd.sock
 mkdir -p "$work/run" "$work/tls" "$work/operators"
 
-listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+listening() {
+  local port=$1
+  (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null
+}
 
 # A port already in use is the one failure that looks like a pass: the
 # handshakes would go to somebody else's listener and the refusals would all
@@ -119,20 +122,22 @@ done
 c=$work/certs
 mkdir -p "$c"
 root() { # root <name> (self-signed, pathlen 1)
+  local name=$1
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -days 2 \
-    -sha384 -subj "/O=test/CN=$1" -keyout "$c/$1.key" -out "$c/$1.crt" \
+    -sha384 -subj "/O=test/CN=$name" -keyout "$c/$name.key" -out "$c/$name.crt" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:1" \
     -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
 }
 issuing() { # issuing <name> <root> (CA:TRUE pathlen:0, signed by the root)
+  local name=$1 root_ca=$2
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-    -subj "/O=test/CN=$1" -keyout "$c/$1.key" -out "$c/$1.csr" 2>/dev/null
+    -subj "/O=test/CN=$name" -keyout "$c/$name.key" -out "$c/$name.csr" 2>/dev/null
   printf '%s\n' 'basicConstraints=critical,CA:TRUE,pathlen:0' \
     'keyUsage=critical,keyCertSign,cRLSign' \
     'extendedKeyUsage=serverAuth,clientAuth' \
-    'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid:always' >"$c/$1.ext"
-  openssl x509 -req -in "$c/$1.csr" -CA "$c/$2.crt" -CAkey "$c/$2.key" \
-    -CAcreateserial -days 2 -sha384 -extfile "$c/$1.ext" -out "$c/$1.crt" 2>/dev/null
+    'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid:always' >"$c/$name.ext"
+  openssl x509 -req -in "$c/$name.csr" -CA "$c/$root_ca.crt" -CAkey "$c/$root_ca.key" \
+    -CAcreateserial -days 2 -sha384 -extfile "$c/$name.ext" -out "$c/$name.crt" 2>/dev/null
 }
 leaf() { # leaf <issuing-ca> <cn> <eku> <san-or-empty> [ec|rsa]
   local ca=$1 cn=$2 eku=$3 san=$4 alg=${5:-ec}
@@ -296,9 +301,10 @@ else fail "kd240-t1 routing"; grep -E "BACKEND|alert|error" <<<"$out" | head -3 
 
 # Refusals. Each must get neither banner: the front end drops the session.
 refuse() { # refuse <message> <out>
-  if grep -qE "OPERATOR-BACKEND|BOARD-BACKEND" <<<"$2"; then
-    fail "$1 (it reached a backend)"
-  else ok "$1"; fi
+  local msg=$1 output=$2
+  if grep -qE "OPERATOR-BACKEND|BOARD-BACKEND" <<<"$output"; then
+    fail "$msg (it reached a backend)"
+  else ok "$msg"; fi
 }
 refuse "a tool- CN not on the operator allowlist is refused" "$(s_client tool-unlisted)"
 refuse "a CN that is neither kd240- nor tool- is refused" "$(s_client notarole-t1)"
