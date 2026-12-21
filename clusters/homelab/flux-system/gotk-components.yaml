@@ -5,7 +5,7 @@
 # RBAC: the Flux ClusterRoles' wildcard resources and verbs were replaced
 # with explicit lists by scripts/flux-rbac-explicit.py (same access, no
 # wildcard). After regenerating this file with `flux install --export`, run
-# `scripts/flux-rbac-explicit.py write` on it again; validate.sh checks it.
+# `scripts/flux-rbac-explicit.py write` again; validate.sh checks it.
 apiVersion: v1
 kind: Namespace
 metadata:

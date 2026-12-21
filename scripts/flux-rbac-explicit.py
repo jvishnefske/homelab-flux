@@ -19,14 +19,20 @@ roles grant the same access without a wildcard (SonarCloud kubernetes:S6867):
 Only the rules section of each ClusterRole changes; the rest of the file is
 left byte for byte as flux wrote it.
 
-  flux-rbac-explicit.py write FILE   rewrite FILE in place (idempotent)
-  flux-rbac-explicit.py check FILE   exit 1 if FILE still has a wildcard in a
-                                     ClusterRole rule for a Flux group, or a
-                                     role misses a Flux resource
+It works on the repository's clusters/homelab/flux-system/gotk-components.yaml:
+
+  flux-rbac-explicit.py write   rewrite the file in place (idempotent)
+  flux-rbac-explicit.py check   exit 1 if a ClusterRole rule still has a
+                                wildcard, a role misses a Flux resource, or
+                                the file is not exactly what `write` makes
 """
+import pathlib
 import sys
 
 import yaml
+
+GOTK = (pathlib.Path(__file__).resolve().parent.parent
+        / "clusters" / "homelab" / "flux-system" / "gotk-components.yaml")
 
 FLUX_VERSION = "v2.9.5"
 
@@ -73,7 +79,7 @@ NOTE = [
     "# RBAC: the Flux ClusterRoles' wildcard resources and verbs were replaced",
     "# with explicit lists by scripts/flux-rbac-explicit.py (same access, no",
     "# wildcard). After regenerating this file with `flux install --export`, run",
-    "# `scripts/flux-rbac-explicit.py write` on it again; validate.sh checks it.",
+    "# `scripts/flux-rbac-explicit.py write` again; validate.sh checks it.",
 ]
 HEADER_MARK = "# Components:"
 RULE_KEYS = (API_GROUPS, RESOURCES, "resourceNames", "nonResourceURLs", VERBS)
@@ -180,64 +186,78 @@ def add_note(lines):
     return lines[: at + 1] + NOTE + lines[at + 1:]
 
 
-def write(path):
-    with open(path, encoding="utf-8") as f:
-        docs = documents(f.read())
+def rewritten(text):
+    """The file text with explicit ClusterRole rules and the header note."""
+    docs = documents(text)
     plurals = flux_plurals(docs)
     docs = [rewrite_role(d, plurals) if is_role(d) else d for d in docs]
     docs[0] = add_note(docs[0])
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join(line for d in docs for line in d) + "\n")
+    return "\n".join(line for d in docs for line in d) + "\n"
+
+
+def write():
+    text = GOTK.read_text(encoding="utf-8")
+    new = rewritten(text)
+    if new != text:
+        GOTK.write_text(new, encoding="utf-8")
+
+
+def wildcard_problems(name, rule):
+    return [
+        f"ClusterRole {name}: {key} '*' for {rule.get(API_GROUPS)}"
+        for key in (RESOURCES, VERBS)
+        if WILDCARD in (rule.get(key) or [])
+    ]
+
+
+def granted_by_group(rules, plurals):
+    """Resources each rule grants per Flux group; a wildcard counts as all."""
+    granted = {}
+    for rule in rules:
+        resources = rule.get(RESOURCES) or []
+        for group in (g for g in rule.get(API_GROUPS) or [] if g in plurals):
+            full = resources_for(plurals[group]) if WILDCARD in resources else resources
+            granted.setdefault(group, set()).update(full)
+    return granted
 
 
 def role_problems(name, rules, plurals):
-    problems, granted = [], {}
-    for rule in rules:
-        for key in (RESOURCES, VERBS):
-            if WILDCARD in (rule.get(key) or []):
-                problems.append(f"ClusterRole {name}: {key} '*' for {rule.get('apiGroups')}")
-        resources = rule.get(RESOURCES) or []
-        for group in rule.get(API_GROUPS) or []:
-            if group in plurals:
-                # A wildcard is reported above; it misses no resource.
-                full = resources_for(plurals[group]) if WILDCARD in resources else resources
-                granted.setdefault(group, set()).update(full)
-    for group, have in sorted(granted.items()):
+    problems = [p for rule in rules for p in wildcard_problems(name, rule)]
+    for group, have in sorted(granted_by_group(rules, plurals).items()):
         missing = sorted(set(resources_for(plurals[group])) - have)
         if missing:
             problems.append(f"ClusterRole {name}: {group} lacks {', '.join(missing)}")
     return problems
 
 
-def check(path):
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
+def problems_in(text):
     docs = documents(text)
     plurals = flux_plurals(docs)
     problems = [] if NOTE[0] in text else ["the header lacks the RBAC note"]
-    roles = 0
-    for lines in docs:
-        if is_role(lines):
-            doc = parse(lines)
-            roles += 1
-            problems += role_problems(doc["metadata"]["name"], doc["rules"], plurals)
-    if roles == 0:
+    try:
+        if rewritten(text) != text:
+            problems.append("the file differs from what `write` makes of it")
+    except ValueError as e:
+        problems.append(str(e))
+    roles = [parse(d) for d in docs if is_role(d)]
+    if not roles:
         problems.append("no ClusterRole found, which means this check stopped working")
+    for doc in roles:
+        problems += role_problems(doc["metadata"]["name"], doc["rules"], plurals)
+    return problems
+
+
+def check():
+    problems = problems_in(GOTK.read_text(encoding="utf-8"))
     for p in problems:
         print("   " + p)
     if problems:
-        print(f"   run: scripts/flux-rbac-explicit.py write {path}")
+        print("   run: scripts/flux-rbac-explicit.py write")
     return 1 if problems else 0
 
 
-def main(argv):
-    if len(argv) != 3 or argv[1] not in ("write", "check"):
-        sys.exit(__doc__)
-    if argv[1] == "write":
-        write(argv[2])
-        return 0
-    return check(argv[2])
-
-
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    COMMANDS = {"write": write, "check": check}
+    if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
+        sys.exit(__doc__)
+    sys.exit(COMMANDS[sys.argv[1]]())

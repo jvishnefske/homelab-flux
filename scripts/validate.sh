@@ -186,16 +186,10 @@ echo "== cloudflare scripts against a stub curl"
 
 # The Flux ClusterRoles carry explicit resource and verb lists instead of
 # flux install's wildcards (scripts/flux-rbac-explicit.py): none may be left,
-# every Flux resource must still be granted, and running the script again
-# must change nothing (so the file is exactly what the script writes).
+# every Flux resource must still be granted, and gotk-components.yaml must be
+# exactly what the script writes.
 echo "== Flux ClusterRoles: explicit RBAC"
-gotk="$repo/clusters/homelab/flux-system/gotk-components.yaml"
-python3 "$repo/scripts/flux-rbac-explicit.py" check "$gotk" || status=1
-cp "$gotk" "$work/gotk-components.yaml"
-if ! python3 "$repo/scripts/flux-rbac-explicit.py" write "$work/gotk-components.yaml" ||
-  ! diff -u "$gotk" "$work/gotk-components.yaml"; then
-  echo "   scripts/flux-rbac-explicit.py write would change $gotk"; status=1
-fi
+python3 "$repo/scripts/flux-rbac-explicit.py" check || status=1
 
 echo "== ansible/cluster.yml"
 (cd "$repo/ansible" && ansible-playbook --syntax-check cluster.yml) || status=1
