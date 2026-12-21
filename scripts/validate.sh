@@ -2,11 +2,12 @@
 # What the `validate` check runs: build every path a Flux Kustomization in
 # clusters/homelab applies, substitute placeholder cluster-vars the way Flux
 # does, and check the objects against the Kubernetes and CRD schemas. Then
-# Then build the opt-in cloudflare-tunnel component as if it were on, lint
-# every shell script -- the ones carried in a ConfigMap and the
-# repository's own -- run the offline tests, and syntax-check the Ansible
-# playbook. Needs kustomize, kubeconform, shellcheck, jq, python3
-# with PyYAML and ansible-playbook (with ansible/requirements.yml) on PATH.
+# build the opt-in cloudflare-tunnel component as if it were on, lint every
+# shell script -- the ones carried in a ConfigMap and the repository's own --
+# run the offline tests, check that the Flux ClusterRoles have no wildcard
+# RBAC, and syntax-check the Ansible playbook. Needs kustomize,
+# kubeconform, shellcheck, jq, python3 with PyYAML and ansible-playbook
+# (with ansible/requirements.yml) on PATH.
 #
 #   scripts/validate.sh            # from anywhere in the checkout
 set -euo pipefail
@@ -182,6 +183,13 @@ python3 -B -m unittest discover -s "$repo/apps/vishnefske/fbot-stream" || status
 # The Cloudflare scripts, offline, against a stub curl: no API is called.
 echo "== cloudflare scripts against a stub curl"
 "$repo/scripts/cloudflare-test.sh" || status=1
+
+# The Flux ClusterRoles carry explicit resource and verb lists instead of
+# flux install's wildcards (scripts/flux-rbac-explicit.py): none may be left,
+# every Flux resource must still be granted, and gotk-components.yaml must be
+# exactly what the script writes.
+echo "== Flux ClusterRoles: explicit RBAC"
+python3 "$repo/scripts/flux-rbac-explicit.py" check || status=1
 
 echo "== ansible/cluster.yml"
 (cd "$repo/ansible" && ansible-playbook --syntax-check cluster.yml) || status=1
