@@ -1,0 +1,143 @@
+# The one config for the node. `run.sh build` fills the three dollar-brace placeholders
+# (owner's ssh public key, pinned k3s URL + sha256) from pins.env and the local
+# cache, renders the two manifest files below from this repo, and runs
+# `butane --strict` to get the Ignition that QEMU hands to Fedora CoreOS.
+#
+# Boot sequence on the guest, no reboot anywhere:
+#   Ignition (initramfs) writes everything below -> first boot ->
+#   cache-images.service copies the host's image cache (if reachable) ->
+#   k3s.service starts and applies /var/lib/rancher/k3s/server/manifests/* ->
+#   Flux (source + kustomize + helm controllers) pulls the signed OCI artifact.
+variant: fcos
+version: 1.6.0
+
+passwd:
+  users:
+    - name: core
+      ssh_authorized_keys:
+        - ${SSH_PUBKEY}
+
+storage:
+  files:
+    - path: /etc/hostname
+      mode: 0644
+      contents:
+        inline: lab-edge
+
+    # k3s: /usr/local is /var/usrlocal on FCOS, so this is writable and /usr
+    # stays an immutable ostree deployment. Hash-pinned by Ignition itself.
+    - path: /usr/local/bin/k3s
+      mode: 0755
+      contents:
+        source: ${K3S_URL}
+        verification:
+          hash: sha256-${K3S_SHA256}
+
+    # What the apu2's NixOS image gets from `kustomize build
+    # clusters/homelab-edge/flux-system`: Flux's source/kustomize/helm
+    # controllers (overlays/edge/flux) plus the gitless OCIRepository +
+    # Kustomization. k3s's deploy controller applies every file in this dir and
+    # retries until the CRDs exist.
+    - path: /var/lib/rancher/k3s/server/manifests/00-flux-system.yaml
+      mode: 0600
+      contents:
+        local: flux-system.yaml
+    # TEST values only (scripts/ci-cluster-vars.env keys, .invalid hosts).
+    - path: /var/lib/rancher/k3s/server/manifests/01-cluster-vars.yaml
+      mode: 0600
+      contents:
+        local: cluster-vars.yaml
+
+    - path: /usr/local/bin/cache-images
+      mode: 0755
+      contents:
+        inline: |
+          #!/bin/sh
+          # Copy the host's read-only image cache (QEMU guestfwd 10.0.2.100:80 ->
+          # the cache server) into k3s's auto-import directory, verified against
+          # the cache's SHA256SUMS. Best effort: without a cache k3s pulls from
+          # the registries itself.
+          base=http://10.0.2.100/images
+          dir=/var/lib/rancher/k3s/agent/images
+          mkdir -p "$dir"
+          if ! curl -fsS --connect-timeout 3 --max-time 15 -o /run/cache-images.sums "$base/SHA256SUMS"; then
+            echo "no image cache at $base: k3s will pull images itself"
+            exit 0
+          fi
+          cd "$dir" || exit 1
+          while read -r sum name; do
+            if [ -f "$name" ] && echo "$sum  $name" | sha256sum -c --quiet -; then
+              continue
+            fi
+            if curl -fsS --max-time 900 -o "$name.part" "$base/$name" \
+               && echo "$sum  $name.part" | sha256sum -c --quiet -; then
+              mv "$name.part" "$name"
+              echo "cached $name"
+            else
+              echo "FAILED $name" >&2
+              rm -f "$name.part"
+            fi
+          done < /run/cache-images.sums
+          exit 0
+
+    # Zincati would reboot a one-node cluster whenever a new release lands.
+    # Allow it one weekly window instead (a reboot is a few minutes of outage).
+    - path: /etc/zincati/config.d/51-edge-window.toml
+      mode: 0644
+      contents:
+        inline: |
+          [updates]
+          strategy = "periodic"
+
+          [[updates.periodic.window]]
+          days = [ "Sun" ]
+          start_time = "03:00"
+          length_minutes = 60
+
+systemd:
+  units:
+    - name: cache-images.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Import the host's cached container images for k3s
+        Wants=network-online.target
+        After=network-online.target
+        Before=k3s.service
+
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart=/usr/local/bin/cache-images
+
+        [Install]
+        WantedBy=multi-user.target
+
+    - name: k3s.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=k3s (single node, Flux entry point homelab-edge)
+        Wants=network-online.target cache-images.service
+        After=network-online.target cache-images.service
+
+        [Service]
+        Type=notify
+        # The live apu2 measured RSS 746 -> 566 MB with this.
+        Environment=GOMEMLIMIT=380MiB
+        Environment=GOGC=50
+        KillMode=process
+        Delegate=yes
+        LimitNOFILE=1048576
+        LimitNPROC=infinity
+        LimitCORE=infinity
+        TasksMax=infinity
+        TimeoutStartSec=0
+        Restart=always
+        RestartSec=5s
+        ExecStartPre=-/sbin/modprobe br_netfilter
+        ExecStartPre=-/sbin/modprobe overlay
+        ExecStart=/usr/local/bin/k3s server --disable=metrics-server
+
+        [Install]
+        WantedBy=multi-user.target
