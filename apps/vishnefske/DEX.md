@@ -22,7 +22,7 @@ account's **primary, verified** e-mail must equal it.
 | grafana | `ROLE_ATTRIBUTE_PATH` + `ROLE_ATTRIBUTE_STRICT`: anyone else is refused |
 | pond | oauth2-proxy's e-mail file (`pond-owner`) |
 | express | policy grant `email:<owner>` (was group `express-admins`); others get `public/**` subscribe only |
-| gerrit | **not migrated**: the Gerrit image only knows Keycloak's provider. Wyse only |
+| gerrit | the oauth plugin's `dex` provider (`DEX_URL`); first account to log in is administrator. Needs the image from vishnefske.com PR #11. Wyse only |
 
 ## Your steps (once)
 
@@ -54,8 +54,7 @@ Job; each app's Secret Job copies its own.
 Its realm, users, groups and passkeys. Nothing to export: there was one owner
 user. Your GitHub account replaces it. Also gone: the Keycloak `mwctl` device
 flow client (now a public Dex client `mwctl`), Keycloak groups and roles
-(`express-admins`, `pond:owner`), and Gerrit's login until its image gains a
-generic OIDC provider. The Keycloak and Gitea databases stay in PostgreSQL,
+(`express-admins`, `pond:owner`). The Keycloak and Gitea databases stay in PostgreSQL,
 unused.
 
 ## Gitea
