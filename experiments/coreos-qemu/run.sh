@@ -45,7 +45,8 @@ mem=${MEM:-2048}
 cpus=${CPUS:-2}
 net=${NET:-normal}
 source_mode=${SOURCE:-cache}
-p_ssh=38022 p_https=38443 p_http=38080 p_api=38643 p_cache=38090
+pb=${PORT_BASE:-38000} # PORT_BASE shifts all five ports (parallel nodes)
+p_ssh=$((pb+22)) p_https=$((pb+443)) p_http=$((pb+80)) p_api=$((pb+643)) p_cache=$((pb+90))
 guest_cache=10.0.2.100 # guestfwd address of the cache server inside the guest
 fcos_name=fedora-coreos-$FCOS_RELEASE-qemu.x86_64.qcow2
 k3s_tag=${K3S_VERSION//+/%2B}
@@ -129,6 +130,39 @@ fetch_k3s() {
 render() {
   mkdir -p "$cache/render"
   kustomize build "$repo/clusters/homelab-edge/flux-system" >"$cache/render/flux-system.yaml"
+  # The guest pulls the *published* artifact, so edits to clusters/homelab-edge/*.yaml
+  # are not seen until they are merged and published. KS_RETRY=10s previews them: it
+  # patches retryInterval on infra-configs and apps through the flux-system
+  # Kustomization's spec.patches (same resulting objects as editing the manifests).
+  if [[ -n ${KS_RETRY:-} ]]; then
+    local rq=""
+    [[ -n ${KS_REQUEUE:-} ]] && rq="          - target: {kind: Deployment, name: kustomize-controller}
+            patch: |-
+              - op: add
+                path: /spec/template/spec/containers/0/args/-
+                value: --requeue-dependency=$KS_REQUEUE"
+    local w=$cache/render/preview
+    rm -rf "$w"; mkdir -p "$w"
+    cp "$cache/render/flux-system.yaml" "$w/base.yaml"
+    cat >"$w/kustomization.yaml" <<EOF
+resources:
+  - base.yaml
+patches:
+  - target: {kind: Kustomization, name: flux-system}
+    patch: |-
+      - op: add
+        path: /spec/patches
+        value:
+          - target: {kind: Kustomization, name: "infra-configs|apps"}
+            patch: |-
+              - op: replace
+                path: /spec/retryInterval
+                value: $KS_RETRY
+$rq
+EOF
+    kustomize build "$w" >"$cache/render/flux-system.preview.yaml"
+    mv "$cache/render/flux-system.preview.yaml" "$cache/render/flux-system.yaml"
+  fi
   kustomize build "$repo/overlays/edge/apps" >"$cache/render/edge-apps.yaml"
 }
 
