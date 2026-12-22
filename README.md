@@ -183,6 +183,12 @@ NixOS repo bumps it after the images are on the nodes, in an automerge PR
 the same way in their own repos, carry those repos' revisions and reach the
 nodes by the same route.
 
+The edge overlay (`overlays/edge/apps`) is the one place that is checked:
+`scripts/validate.sh` prints every `imagePullPolicy: Never` image it builds
+and fails if one is not named in `overlays/edge/preloaded-images.txt`
+(names without tags, like `allowed-objects.txt`). Adding to that file is the
+acknowledgement that the NixOS config preloads the image on the edge node.
+
 Upstream images are pinned by tag (some also by digest) and pulled on first
 use (`imagePullPolicy: IfNotPresent`): Prometheus and Grafana from Docker Hub;
 Pond's Guacamole and guacd (Docker Hub) and oauth2-proxy (quay.io), by digest;
