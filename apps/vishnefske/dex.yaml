@@ -74,6 +74,9 @@ data:
         name: Admin console
         secretEnv: ADMIN_SECRET
         redirectURIs: ["https://admin.${SITE_HOST}/auth/callback"]
+        # mwctl may ask for `audience:server:client_id:admin`, so its access token
+        # carries aud=[admin, mwctl]; /api/enroll requires that audience.
+        trustedPeers: [mwctl]
       - id: express
         name: equus-express
         secretEnv: EXPRESS_SECRET

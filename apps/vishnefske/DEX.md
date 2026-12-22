@@ -66,6 +66,16 @@ login source needs a Dex client and a connector setup that does not exist yet.
 
 ## Not verified
 
-Everything here was checked by rendering and schema validation only. No Dex
-instance was started, no GitHub login was tried, and enrolment
-(`POST /api/enroll` through Dex token introspection) is untested.
+Rendering and schema validation only for the manifests. The enrolment path was
+exercised against a local Dex 2.45.1 (mockCallback connector, no GitHub):
+
+- Introspection is `POST /token/introspect` (no `/protocol/openid-connect`) and
+  needs no client authentication.
+- `email`, `email_verified` and `azp` come back under `ext`, not at the top.
+  The admin app flattens them (vishnefske.com#9).
+- The access token's `aud` is only `["mwctl"]` unless the client asks for
+  `audience:server:client_id:admin` and `admin` lists `mwctl` in `trustedPeers`
+  (set above). mwctl must send that scope (middleware change).
+
+Still untested: the real GitHub login, the device grant, and the deployed
+v2.46.1 image (the check ran on 2.45.1).
