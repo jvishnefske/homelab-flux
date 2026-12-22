@@ -1,4 +1,9 @@
-# Gerrit (git.${SITE_HOST}), OAuth login through Keycloak. Gerrit keeps its
+# Gerrit (git.${SITE_HOST}), OAuth login through Keycloak. UNRESOLVED after
+# the move to Dex: the vishnefske/gerrit image's entrypoint (nix/gerrit-entrypoint.sh
+# in vishnefske.com) configures only gerrit-oauth-provider's *Keycloak*
+# provider (root-url + realm), so this login does not work against Dex until
+# that image gains a generic OIDC provider. Gerrit is Wyse-only (not on the
+# edge), so nothing here changes the live node. Gerrit keeps its
 # data in NoteDb on the site volume; it doesn't use the postgres database.
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -40,7 +45,8 @@ spec:
             - { name: JAVA_OPTS, value: "-Xmx640m" }
           # OAUTH_CLIENT_SECRET
           envFrom:
-            - secretRef: { name: gerrit }
+            # Optional: the playbook no longer makes it (Keycloak is gone).
+            - secretRef: { name: gerrit, optional: true }
           ports: [{ name: http, containerPort: 8080 }]
           startupProbe:
             tcpSocket: { port: http }

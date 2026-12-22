@@ -1,5 +1,5 @@
 # The edge of vishnefske.com on one node: the static site, the /rust route's
-# Service, and aluda. Built ON the full app set (so the image tags that
+# Service, aluda, the admin console (admin.) and Dex (auth.). Built ON the full app set (so the image tags that
 # deploy-site.sh bumps stay in one place) with everything else deleted.
 #
 # Deleting is a deny list, so scripts/validate.sh also checks the built
@@ -12,16 +12,48 @@ resources:
   - ../../../apps/vishnefske
 patches:
   # Kinds the edge has none of.
-  - target: { kind: "^(ServiceAccount|Role|RoleBinding|ConfigMap|PersistentVolumeClaim|CronJob|DaemonSet|Job|Certificate|NetworkPolicy|IngressRoute|IngressRouteTCP|Middleware)$" }
+  - target: { kind: "^(CronJob|DaemonSet|Certificate|NetworkPolicy|IngressRouteTCP)$" }
     patch: |-
       $patch: delete
       apiVersion: v1
       kind: ConfigMap
       metadata: { name: any }
-  # Kinds that have edge members: delete the others by name.
+  # Kinds that have edge members (admin, dex): delete the others by name.
+  # IngressRoute admin-internal and Middlewares admin-nobody/admin-lan stay:
+  # they take /metrics and /api/signer/ away from the public Ingress.
+  - target: { kind: "^(ServiceAccount|Role|RoleBinding)$", name: "^(express-secrets|fbot-stream-secrets|mesh-pki|pond-secrets)$" }
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata: { name: any }
+  - target: { kind: ConfigMap, name: "^(express-.*|fbot-stream-.*|grafana-.*|mesh-.*|pond.*|prometheus-config|pubsub-config)$" }
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: any }
+  - target: { kind: PersistentVolumeClaim, name: "^(admin-tpm-data|express-.*|gerrit-site|grafana-data|mw-updates-data|pomodoro-data|postgres-data|prometheus-data)$" }
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata: { name: any }
+  - target: { kind: Job, name: "^(express-secrets|fbot-stream-secrets|mesh-pki|pond-db|pond-secrets)$" }
+    patch: |-
+      $patch: delete
+      apiVersion: batch/v1
+      kind: Job
+      metadata: { name: any }
+  - target: { kind: Middleware, name: "^(grafana-frame|pond-.*)$" }
+    patch: |-
+      $patch: delete
+      apiVersion: traefik.io/v1alpha1
+      kind: Middleware
+      metadata: { name: any }
   - target:
       kind: Deployment
-      name: "^(admin|cloudflared|express|fbot-stream|gerrit|gitea|grafana|keycloak|mesh-zenohd|mw-updates|nats|pomodoro|pond|pond-guacd|postgres|prometheus|pubsub|updates-zenohd)$"
+      name: "^(cloudflared|express|fbot-stream|gerrit|grafana|mesh-zenohd|mw-updates|nats|pomodoro|pond|pond-guacd|postgres|prometheus|pubsub|updates-zenohd)$"
     patch: |-
       $patch: delete
       apiVersion: apps/v1
@@ -29,7 +61,7 @@ patches:
       metadata: { name: any }
   - target:
       kind: Service
-      name: "^(admin|express|fbot-source|fbot-stream|gerrit|gitea|grafana|keycloak|mesh-zenohd|nats|pomodoro|pond|pond-guacd|postgres|prometheus|pubsub|updates-zenohd)$"
+      name: "^(express|fbot-source|fbot-stream|gerrit|grafana|mesh-zenohd|nats|pomodoro|pond|pond-guacd|postgres|prometheus|pubsub|updates-zenohd)$"
     patch: |-
       $patch: delete
       apiVersion: v1
@@ -37,7 +69,7 @@ patches:
       metadata: { name: any }
   - target:
       kind: Ingress
-      name: "^(admin|fbot-stream|gerrit|gitea|grafana|keycloak|nats|pomodoro|pond|pond-login|updates)$"
+      name: "^(fbot-stream|gerrit|grafana|nats|pomodoro|pond|pond-login|updates)$"
     patch: |-
       $patch: delete
       apiVersion: networking.k8s.io/v1
@@ -55,3 +87,36 @@ patches:
     patch: |-
       - { op: replace, path: /spec/replicas, value: 1 }
       - { op: remove, path: /spec/template/spec/affinity }
+  # admin: the full cluster runs it on the Wyse with the TPM (the admin-tpm
+  # component). The edge has neither: back to an ordinary pod on admin-data,
+  # with enrolment off (503) and no NATS monitor (the channels page says
+  # unavailable, /metrics reports pubsub_up 0).
+  - target: { kind: Deployment, name: admin }
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: admin }
+      spec:
+        template:
+          spec:
+            nodeSelector: null
+            securityContext: { supplementalGroups: null }
+            containers:
+              - name: admin
+                env:
+                  - { name: MW_PKI_KEY, $patch: delete }
+                  - { name: MW_PKI_CA, $patch: delete }
+                  - { name: ROUTER_NAMES, $patch: delete }
+                  - { name: PKCS11_TOKEN, $patch: delete }
+                  - { name: TPM2_PKCS11_STORE, $patch: delete }
+                  - { name: TPM2_PKCS11_TCTI, $patch: delete }
+                  - { name: TPM2TOOLS_TCTI, $patch: delete }
+                  - { name: MW_PKI_PIN, $patch: delete }
+                resources: { limits: { squat.ai/tpmrm: null } }
+                volumeMounts:
+                  - { mountPath: /var/lib/tpm2-pkcs11, $patch: delete }
+                  - { mountPath: /etc/mw-pki/ca.crt, $patch: delete }
+            volumes:
+              - { name: tpm2-pkcs11, $patch: delete }
+              - { name: mesh-ca, $patch: delete }
+              - { name: data, persistentVolumeClaim: { claimName: admin-data } }

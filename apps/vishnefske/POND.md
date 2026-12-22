@@ -1,7 +1,7 @@
 # Pond at `pond.<SITE_HOST>`: the desktops from a phone
 
 **Pond is [Apache Guacamole](https://guacamole.apache.org/) 1.6.0**, under a
-plainer name. "Pond" is only what we call it: the host, the Keycloak client
+plainer name. "Pond" is only what we call it: the host, the Dex client
 and role, our Kubernetes objects and Secrets, the database, and the page
 title. The images, the extensions, the paths inside the containers
 (`/opt/guacamole`, `GUACAMOLE_HOME`), the database tables (`guacamole_*`) and
@@ -11,17 +11,17 @@ the software it says Guacamole.
 Pond puts the owner's
 Linux desktops (GNOME on X11, over VNC on the LAN) in a browser tab. It works
 from a phone on cellular data, or on any Wi-Fi except the home one (see
-[Phone](#phone)). The only sign-in is the owner's Keycloak account, and there
+[Phone](#phone)). The only sign-in is the owner's Dex account, and there
 is no password anywhere.
 
-Manifests: `pond.yaml` (the app), `pond-secrets.yaml` (Keycloak
+Manifests: `pond.yaml` (the app), `pond-secrets.yaml` (Dex
 client, role, Secret), `pond-db.yaml` (database, user, connections),
 `pond/` (the example connections file, the DB test).
 
 **Optional, off by default: Cloudflare in front.** The opt-in
 `cloudflare-tunnel` component serves Pond through a Cloudflare Tunnel
 instead of the router's port forward. It adds Cloudflare Access (a one-time
-PIN to the owner's e-mail) as a gate before Keycloak, and makes Pond's
+PIN to the owner's e-mail) as a gate before Dex, and makes Pond's
 Traefik routes LAN-only. [CLOUDFLARE.md](CLOUDFLARE.md) has the design, the
 privacy trade-off, the steps and the way back. Everything below describes
 the default path.
@@ -33,7 +33,7 @@ phone ──HTTPS──▶ router :443 ──▶ Traefik (APU2 or Wyse) ──�
                                    rate limits, headers        │
                                                                ▼
                    pod pond (Wyse) ┌──────────────────────────────────────────┐
-                                   │ oauth2-proxy :4180  ◀─ Keycloak login     │
+                                   │ oauth2-proxy :4180  ◀─ Dex login     │
                                    │   │ X-Forwarded-Email (owner's)           │
                                    │   ▼                                       │
                                    │ guacamole (Tomcat) 127.0.0.1:8080         │
@@ -60,23 +60,17 @@ session**: no page, no REST API, no `POST /api/tokens`.
 
 **Who may sign in:** three checks, and all three must pass:
 
-1. **Keycloak** authenticates with the realm's passwordless browser flow, the
-   same passkey (or Google) as every other app.
-2. **oauth2-proxy** admits a session only if the access token carries the
-   client role `pond:owner` **and** the e-mail is the owner's
-   (`POMODORO_OWNER_EMAIL`) **and** that e-mail is verified. The role is
-   re-checked on every request and refresh. The `pond-secrets` Job
-   gives the role to the owner and takes it from anyone else who holds it
-   directly. A grant through a group or composite role isn't undone, but the
-   e-mail check still refuses that user.
+1. **Dex** authenticates through its only connector, GitHub OAuth (no
+   password database), like every other app.
+2. **oauth2-proxy** admits a session only if the e-mail is the owner's
+   (`POMODORO_OWNER_EMAIL`) **and** that e-mail is verified (re-checked on
+   every request and refresh). Dex sends no roles or groups, so there is no
+   `pond:owner` role any more: the e-mail is the whole check.
 3. **Guacamole** has `POSTGRESQL_USER_REQUIRED=true`, and its database has
    exactly one user, the owner. Any other name is refused.
 
-A different realm user who signs in to Keycloak gets a 403 from oauth2-proxy.
-That holds whether they used a passkey or Google, because the check runs
-after Keycloak on the token it issued. A per-client "deny" step inside
-Keycloak's browser flow would have been skipped on the Google path, which is
-why it isn't used.
+Any other GitHub user can finish Dex's login but gets a 403 from
+oauth2-proxy, because the check runs after Dex on the token it issued.
 
 **No passwords, no guacadmin.** The schema is created without
 `002-create-admin-user.sql`, so the well-known `guacadmin/guacadmin` never
@@ -105,7 +99,7 @@ carries the owner's header.
 **guacd** is reachable only from the pond pod (NetworkPolicy `pond-guacd`, on
 :4822). Its only way out is DNS and TCP 5900–5999 on private addresses
 outside the pod and service networks. It can't be pointed at the internet,
-Keycloak or the k3s API, and the sync rejects any protocol but VNC. k3s
+Dex or the k3s API, and the sync rejects any protocol but VNC. k3s
 enforces NetworkPolicy with its embedded kube-router controller, because the
 NixOS k3s flags don't pass `--disable-network-policy`. Both pods are pinned
 to the **Wyse**, so VNC reaches the desktops from the Wyse's LAN address (pod
@@ -128,9 +122,8 @@ not enabled.
 - Guacamole's own session ends after 30 idle minutes
   (`API_SESSION_TIMEOUT`).
 - oauth2-proxy's cookie (`__Host-pond`, Secure, HttpOnly, SameSite=Lax)
-  follows the Keycloak access token. It is refreshed every 4 minutes while
-  Keycloak's SSO session lives, and lasts at most 12 hours.
-- Keycloak's brute-force detection is already on for the realm.
+  follows the Dex access token. It is refreshed every 4 minutes while
+  the refresh token is valid, and lasts at most 12 hours.
 
 **Traefik:**
 
@@ -190,10 +183,9 @@ default `~/backup/vishnefske-server/k8s-secrets`) and `~/.kube/homelab.yaml`.
    - `pond` and the `pond-db` Job wait in
      `CreateContainerConfigError`, because the `POND_DB_*` keys are not
      in `db-credentials` yet.
-   - `pond-secrets` makes the Keycloak client, the role and Secret
-     `pond` by itself. Read
-     `kubectl -n vishnefske logs job/pond-secrets`: it must say
-     `pond:owner: granted to the owner` or `the owner holds it`.
+   - `dex-secrets` makes Pond's Dex client secret and `pond-secrets` the
+     Secret `pond` by itself. Read
+     `kubectl -n vishnefske logs job/pond-secrets`.
 4. **Database credentials.** Add three lines to `secrets.env` and run the
    playbook:
 
@@ -210,8 +202,8 @@ default `~/backup/vishnefske-server/k8s-secrets`) and `~/.kube/homelab.yaml`.
 
    The playbook:
    - updates `db-credentials`;
-   - restarts postgres, keycloak, gitea and pond, because the Secret
-     changed (a short Keycloak outage);
+   - restarts postgres and pond, because the Secret
+     changed;
    - deletes Job `pond-db` so that Flux runs it again.
 
    `just pond-db` reruns the Job right away and shows its log. Expect:
@@ -372,8 +364,8 @@ connected.
 
 ## Phone
 
-1. Open **`https://pond.<SITE_HOST>/`**. Keycloak asks for the owner's
-   **passkey** (Face ID / fingerprint), or offers Google. You land on
+1. Open **`https://pond.<SITE_HOST>/`**. Dex sends you to
+   **GitHub** (its passkey or whatever GitHub asks for). You land on
    Pond's home screen, which lists the connections. Tap one.
 2. **Add to Home Screen.** On iOS Safari: Share → *Add to Home Screen*. On
    Android Chrome: ⋮ → *Add to Home screen* / *Install*. It then opens full
@@ -401,15 +393,16 @@ connected.
      with Ctrl, Alt, Esc, Tab and the arrow keys a phone keyboard lacks.
 5. **Signing out:** Guacamole's own *Logout* signs straight back in, because
    the header is still there. `https://pond.<SITE_HOST>/oauth2/sign_out`
-   clears only oauth2-proxy's cookie. Keycloak's SSO session stays, so the
-   next visit signs in again without a passkey. To end both, use this
-   address (bookmark it):
+   clears only oauth2-proxy's cookie. Dex's and GitHub's sessions stay, so the
+   next visit signs in again at once. Dex has no end-session logout page for
+   this, so signing out of GitHub is the way to end both.
+   (Old Dex logout address, no longer valid:)
 
    ```
-   https://pond.<SITE_HOST>/oauth2/sign_out?rd=https%3A%2F%2Fauth.<SITE_HOST>%2Frealms%2Fvishnefske%2Fprotocol%2Fopenid-connect%2Flogout%3Fclient_id%3Dpond%26post_logout_redirect_uri%3Dhttps%253A%252F%252Fpond.<SITE_HOST>%252F
+   https://pond.<SITE_HOST>/oauth2/sign_out?rd=https%3A%2F%2Fauth.<SITE_HOST>%2Flogout
    ```
 
-   Keycloak may ask to confirm the logout. Without signing out, the
+   Dex may ask to confirm the logout. Without signing out, the
    oauth2-proxy session ends after 12 hours at most, and a Guacamole session
    after 30 idle minutes.
 
@@ -420,7 +413,7 @@ From cellular data, or from the Wyse with
 
 ```
 curl -sI https://pond.<SITE_HOST>/ | head -3
-#   302, Location: https://auth.<SITE_HOST>/realms/vishnefske/protocol/openid-connect/auth?...
+#   302, Location: https://auth.<SITE_HOST>/auth?...
 #   with code_challenge_method=S256 and client_id=pond in it
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Accept: application/json' \
   https://pond.<SITE_HOST>/api/session/data/postgresql/connections
@@ -448,12 +441,12 @@ kubectl -n vishnefske run np-check --rm -i --restart=Never --image=busybox:1.37 
 |---|---|
 | Browser can't connect at all, at home | No hairpin NAT: use cellular, or add the LAN DNS override ([Phone](#phone), step 3). |
 | Certificate error / `pond-tls` not Ready | DNS for `pond.<SITE_HOST>` missing, or port 80 not forwarded. `kubectl -n vishnefske describe certificate pond-tls`. |
-| Keycloak shows "Access denied" | No passkey on this account yet: use *Sign in with Google* (SECRETS.md, Signing in). |
-| oauth2-proxy **403** after signing in | Not the owner, the e-mail is unverified, or the owner lacks `pond:owner`. Read `kubectl -n vishnefske logs deploy/pond -c oauth2-proxy` and the `pond-secrets` Job's log, then `just pond-secrets` (an owner user created after that Job ran gets the role only on a rerun). |
-| oauth2-proxy **500** after the Keycloak redirect | Client secret mismatch (oauth2-proxy logs `invalid_client`), e.g. the client was recreated. `just pond-secrets` (it rewrites Secret `pond` if it differs byte for byte), then `kubectl -n vishnefske rollout restart deploy/pond`. |
-| Guacamole shows its own login form, or "Invalid login" | Its database doesn't hold the user: check that the `pond-db` Job ran and that its `user:` line is the owner's e-mail as Keycloak has it. Or the header is missing: check oauth2-proxy's log. |
-| Signed out every ~5 minutes | Keycloak's access-token lifespan is shorter than `OAUTH2_PROXY_COOKIE_REFRESH` (4m). Lower it in `pond.yaml`. |
-| The app says the session expired / requests answer 401 | oauth2-proxy's session ended (Keycloak SSO idle or 12 h). Reload the page and sign in again. |
+| Dex shows an error instead of GitHub | Secret `dex-github` is missing or wrong (DEX.md). |
+| oauth2-proxy **403** after signing in | Not the owner, the e-mail is unverified, . Read `kubectl -n vishnefske logs deploy/pond -c oauth2-proxy` and the `pond-secrets` Job's log, then `just pond-secrets` (an owner user created after that Job ran gets the role only on a rerun). |
+| oauth2-proxy **500** after the Dex redirect | Client secret mismatch (oauth2-proxy logs `invalid_client`), e.g. the client was recreated. `just pond-secrets` (it rewrites Secret `pond` if it differs byte for byte), then `kubectl -n vishnefske rollout restart deploy/pond`. |
+| Guacamole shows its own login form, or "Invalid login" | Its database doesn't hold the user: check that the `pond-db` Job ran and that its `user:` line is the owner's e-mail as Dex has it. Or the header is missing: check oauth2-proxy's log. |
+| Signed out every ~5 minutes | Dex's access-token lifespan is shorter than `OAUTH2_PROXY_COOKIE_REFRESH` (4m). Lower it in `pond.yaml`. |
+| The app says the session expired / requests answer 401 | oauth2-proxy's session ended (Dex session expired or 12 h). Reload the page and sign in again. |
 | No connections on the home screen | Secret `pond-connections` missing, or the Job not rerun: run the playbook, then `just pond-db`. |
 | "Connection error" / "The remote desktop server is not reachable" | VNC isn't listening or the firewall drops it. From the Wyse: `nc -vz <desktop> 5900`. From guacd: `kubectl -n vishnefske exec deploy/pond-guacd -- nc -zv -w 3 <desktop> 5900`. A port above 5999 is blocked by the NetworkPolicy. |
 | "Authentication failed" from the desktop | Wrong VNC password in the file (8 characters at most), or the server wants another auth (GNOME: `grdctl vnc set-auth-method password`). |
@@ -485,10 +478,9 @@ Run it only for this read-only `cat` of a file in the image.
 ## Residual risks
 
 - **A remote-desktop gateway on the internet.** Whoever holds the owner's
-  Keycloak login holds the desktops. That means the passkey, or the
-  **Google account**, which is the realm's backup way in, so its security
-  is part of this. A lost phone is protected by the passkey's device unlock;
-  delete that passkey in Keycloak's admin console.
+  GitHub login holds the desktops. That means the owner's GitHub account
+  and its security (2FA, passkey) are part of this. If a phone is lost,
+  revoke its GitHub sessions and the OAuth app's grants.
 - **oauth2-proxy is the front door.** Guacamole trusts its header. A bug in
   oauth2-proxy that let a request through without a session would also carry
   a forged header past it. Guacamole's own check (owner-only database) would
@@ -496,10 +488,9 @@ Run it only for this read-only `cat` of a file in the image.
   loopback, the NetworkPolicy and a pinned, current oauth2-proxy. Keep it
   updated.
 - **An open session outlives revocation.** A WebSocket tunnel is
-  authenticated once, at its start. Taking the role away, deleting the
-  passkey or signing out in Keycloak doesn't close a tunnel that is already
+  authenticated once, at its start. Signing out of GitHub or Dex doesn't close a tunnel that is already
   open. `kubectl -n vishnefske rollout restart deploy/pond` does. For
-  new requests, a revoked role or a Keycloak sign-out takes effect at the
+  new requests, a revoked grant takes effect at the
   next refresh, within about 4 minutes (`COOKIE_REFRESH`).
 - **VNC itself is weak.** The stream between the Wyse and a desktop is
   unencrypted on the LAN. Passwords are at most 8 characters, with DES
@@ -523,18 +514,17 @@ Run it only for this read-only `cat` of a file in the image.
   under one. An XSS in Guacamole would run with the owner's session.
 - **Rate limits are per address.** Cellular carriers put many users behind
   one address (CGNAT). The limits are set so the owner can't hit them, which
-  also means they slow an attacker rather than stop one. Keycloak's
-  brute-force detection and the absence of any password are what actually
-  stop guessing.
+  also means they slow an attacker rather than stop one. The absence of any password
+  (GitHub's own protections apply) is what stops guessing.
 - **Clipboard off** means no pasting a password into the desktop from the
   phone. Allow it per connection (`"disable-paste": "false"`) if needed.
 
 ## Not verified
 
-None of this has run against a real Keycloak or a real Guacamole. Not
+None of this has run against a real Dex or a real Guacamole. Not
 tested:
 
-- the oauth2-proxy ↔ Keycloak login: PKCE, the role claim, the refresh;
+- the oauth2-proxy ↔ Dex login: PKCE, the e-mail claim, the refresh (Dex's access tokens and refresh differ from Dex's: check `COOKIE_REFRESH`);
 - Guacamole's header and JDBC extensions working together;
 - the loopback and title scripts inside the real image (the title
   extension was built with `jar` and its JSON checked locally, but no

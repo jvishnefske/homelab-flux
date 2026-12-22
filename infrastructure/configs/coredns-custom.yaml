@@ -1,7 +1,7 @@
 # The router has no hairpin NAT: from inside the LAN the public IP that
 # ${SITE_HOST} resolves to is unreachable. Inside the cluster, answer every
 # name under it with the APU2 (the router's 80/443 target), so cert-manager's
-# HTTP-01 self-check and server-side OAuth calls (Gerrit/Gitea -> Keycloak)
+# HTTP-01 self-check and server-side OAuth calls (Gerrit -> Dex)
 # take the same path as the internet. k3s's CoreDNS imports *.server keys.
 apiVersion: v1
 kind: ConfigMap

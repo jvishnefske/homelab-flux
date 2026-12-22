@@ -1,11 +1,11 @@
 # Pond (pond.${SITE_HOST}) is Apache Guacamole: the owner's LAN desktops (VNC)
 # in a browser, from anywhere. "Pond" is only our name for it (hostnames,
-# Keycloak client, Secrets, the page title); images, extensions, paths in the
+# Dex client, Secrets, the page title); images, extensions, paths in the
 # containers and guacd are upstream's and keep their names. POND.md has the design, the owner's steps and
 # the residual risks; this header is the short version.
 #
 #   phone --HTTPS--> Traefik --> pond pod                           (wyse)
-#                                  oauth2-proxy :4180   Keycloak login
+#                                  oauth2-proxy :4180   Dex login
 #                                  guacamole 127.0.0.1:8080          |
 #                                        |  guacd protocol           |
 #                                  pond-guacd pod :4822 (wyse) --VNC--> desktops
@@ -13,7 +13,7 @@
 # Login. Guacamole 1.6.0's OpenID extension speaks only the implicit flow
 # (response_type=id_token: no authorization code, no PKCE, no client secret;
 # AuthenticationProviderService.java hard-codes it, GUACAMOLE-1200 is open).
-# So Keycloak is spoken to by oauth2-proxy instead, with the authorization-code
+# So Dex is spoken to by oauth2-proxy instead, with the authorization-code
 # flow, PKCE S256 and a confidential client (`pond`, made with its Secret
 # by the pond-secrets Job). oauth2-proxy lets a request through only with
 # a session of the owner -- the client role pond:owner AND the owner's
@@ -241,15 +241,15 @@ spec:
           env:
             - { name: OAUTH2_PROXY_HTTP_ADDRESS, value: "0.0.0.0:4180" }
             - { name: OAUTH2_PROXY_UPSTREAMS, value: "http://127.0.0.1:8080/" }
-            - { name: OAUTH2_PROXY_PROVIDER, value: keycloak-oidc }
-            - { name: OAUTH2_PROXY_OIDC_ISSUER_URL, value: "https://auth.${SITE_HOST}/realms/vishnefske" }
+            - { name: OAUTH2_PROXY_PROVIDER, value: oidc }
+            - { name: OAUTH2_PROXY_OIDC_ISSUER_URL, value: "https://auth.${SITE_HOST}" }
             - { name: OAUTH2_PROXY_CLIENT_ID, value: pond }
             - { name: OAUTH2_PROXY_REDIRECT_URL, value: "https://pond.${SITE_HOST}/oauth2/callback" }
             - { name: OAUTH2_PROXY_CODE_CHALLENGE_METHOD, value: S256 }
-            # Who may in: the client role pond:owner (from the access
-            # token, re-checked on every request and refresh) and the owner's
-            # e-mail, which must be verified.
-            - { name: OAUTH2_PROXY_ALLOWED_ROLES, value: "pond:owner" }
+            - { name: OAUTH2_PROXY_SCOPE, value: "openid email profile" }
+            # Who may in: the owner's e-mail, which must be verified. Dex has
+            # no roles or groups from GitHub, so this file is the whole gate
+            # (any GitHub account can sign in to Dex; only this one gets in).
             - { name: OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE, value: /etc/pond-owner/emails }
             - { name: OAUTH2_PROXY_INSECURE_OIDC_ALLOW_UNVERIFIED_EMAIL, value: "false" }
             - { name: OAUTH2_PROXY_SKIP_PROVIDER_BUTTON, value: "true" }
@@ -264,15 +264,14 @@ spec:
             # X-Forwarded-* from the pod network and nothing else.
             - { name: OAUTH2_PROXY_REVERSE_PROXY, value: "true" }
             - { name: OAUTH2_PROXY_TRUSTED_PROXY_IPS, value: "10.42.0.0/16" }
-            # Where /oauth2/sign_out?rd= may send the browser: Keycloak's logout.
+            # Where /oauth2/sign_out?rd= may send the browser: Dex's sign-in page.
             - { name: OAUTH2_PROXY_WHITELIST_DOMAINS, value: "auth.${SITE_HOST}" }
             - { name: OAUTH2_PROXY_COOKIE_NAME, value: __Host-pond }
             - { name: OAUTH2_PROXY_COOKIE_SECURE, value: "true" }
             - { name: OAUTH2_PROXY_COOKIE_SAMESITE, value: lax }
             # The session lives as long as the access token, refreshed with
-            # the refresh token while Keycloak's SSO session lasts: refresh
-            # before Keycloak's access-token lifespan (5 minutes by default)
-            # runs out, or the owner signs in again every 5 minutes. 12 h is
+            # the refresh token: refresh before Dex's id-token lifespan (15
+            # minutes, dex.yaml's expiry.idTokens) runs out, or the owner signs in again every 15 minutes. 12 h is
             # the hard cap.
             - { name: OAUTH2_PROXY_COOKIE_REFRESH, value: 4m }
             - { name: OAUTH2_PROXY_COOKIE_EXPIRE, value: 12h }
@@ -320,7 +319,7 @@ spec:
 ---
 # guacd speaks to whoever connects, so: Guacamole only. Its way out is to VNC
 # ports on private addresses (not the pod/service networks) and DNS, so it
-# can't be turned on anything else -- the internet, Keycloak, the k3s API.
+# can't be turned on anything else -- the internet, Dex, the k3s API.
 # k3s enforces NetworkPolicy (its embedded kube-router policy controller; the
 # NixOS k3s flags don't pass --disable-network-policy). Kubelet probes come
 # from the node and are allowed by that controller.
@@ -410,7 +409,7 @@ spec:
 ---
 # The login endpoints (/oauth2/start, /oauth2/callback, ...): a real sign-in
 # is two or three requests, so 20 a minute is plenty for the owner and slows
-# anyone hammering them. Keycloak's own brute-force detection is behind it.
+# anyone hammering them. Dex has no password login to brute-force.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:

@@ -103,20 +103,21 @@ through cert-manager, and Traefik routes by host. Manifests are in
 | --- | --- | --- | --- |
 | (apex) | static site | none | `site.yaml` |
 | (apex) `/rust` | EmitRust transpiler frontend, on a VM outside the cluster (hand-set endpoint) | none | `rust.yaml`, routed by `site.yaml` |
-| `auth` | Keycloak, realm `vishnefske` | the identity provider for the rest; passwordless (a passkey, or Google) | `keycloak.yaml` |
-| `git` | Gerrit | Keycloak (OAuth) | `gerrit.yaml` |
-| `git2` | Gitea | Keycloak (OIDC) | `gitea.yaml` |
+| `auth` | Dex (OIDC provider; runs on the APU2 edge too) | the identity provider for the rest; passwordless: GitHub OAuth only, no password database | `dex.yaml`, `dex-secrets.yaml`, [DEX.md](apps/vishnefske/DEX.md) |
+| `git` | Gerrit | Dex (OIDC) | `gerrit.yaml` |
+| `git2` | Gitea: **disabled** (not in `kustomization.yaml`; `gitea.yaml` is kept to re-enable it) | n/a | `gitea.yaml` |
 | `aluda` | aluda model editor and simulator: a static egui/wasm bundle, everything runs in the browser | none | `aluda.yaml` |
-| `timer` | Pomodoro timer | Keycloak (client `pomodoro`), owner only; anyone can watch | `pomodoro.yaml` |
-| `fbot` | the factorio-bot's live run as an HLS stream, proxied from the bot host (192.168.1.148:8097, outside the cluster, hand-set endpoint) | Keycloak (client `fbot-stream`), owner only; nothing is public | `fbot-stream.yaml`, `fbot-stream-secrets.yaml`, `fbot-stream/` |
-| `admin` | middleware admin console: NATS channels, mTLS certificate requests and board enrolment | Keycloak (client `admin`), owner only | `admin.yaml` |
-| `pond` | Pond, which is Apache Guacamole: the owner's LAN desktops (VNC) in the browser, for the phone; guacd and Guacamole on the Wyse | Keycloak through oauth2-proxy (client `pond`, code flow + PKCE), owner only (role `pond:owner`); nothing of Pond is reachable before that. Optionally (off by default) behind Cloudflare Tunnel + Access instead of the port forward: a one-time PIN to the owner's e-mail first | `pond.yaml`, `pond-secrets.yaml`, `pond-db.yaml`, [POND.md](apps/vishnefske/POND.md); the option: `cloudflare-tunnel/`, [CLOUDFLARE.md](apps/vishnefske/CLOUDFLARE.md) |
-| `grafana` | Grafana, with the pub/sub dashboard (`grafana/pubsub.json`) | Keycloak (client `grafana`), owner only | `monitoring.yaml` |
+| `timer` | Pomodoro timer | Dex (client `pomodoro`), owner only; anyone can watch | `pomodoro.yaml` |
+| `fbot` | the factorio-bot's live run as an HLS stream, proxied from the bot host (192.168.1.148:8097, outside the cluster, hand-set endpoint) | Dex (client `fbot-stream`), owner only; nothing is public | `fbot-stream.yaml`, `fbot-stream-secrets.yaml`, `fbot-stream/` |
+| `admin` | middleware admin console: NATS channels, mTLS certificate requests and board enrolment | Dex (client `admin`), owner only; also on the APU2 edge | `admin.yaml` |
+| `pond` | Pond, which is Apache Guacamole: the owner's LAN desktops (VNC) in the browser, for the phone; guacd and Guacamole on the Wyse | Dex through oauth2-proxy (client `pond`, code flow + PKCE), owner only (the owner's verified e-mail); nothing of Pond is reachable before that. Optionally (off by default) behind Cloudflare Tunnel + Access instead of the port forward: a one-time PIN to the owner's e-mail first | `pond.yaml`, `pond-secrets.yaml`, `pond-db.yaml`, [POND.md](apps/vishnefske/POND.md); the option: `cloudflare-tunnel/`, [CLOUDFLARE.md](apps/vishnefske/CLOUDFLARE.md) |
+| `grafana` | Grafana, with the pub/sub dashboard (`grafana/pubsub.json`) | Dex (client `grafana`), owner only | `monitoring.yaml` |
 | `nats` | NATS over websocket, for browsers | NATS's own config (`nats-config` Secret) | `nats.yaml` |
 | `pubsub` | edge pub/sub: NATS over mutual TLS (TLS passthrough, `:443`) | client certificate from the edge CA | `pubsub.yaml`, [PUBSUB.md](apps/vishnefske/PUBSUB.md) |
 
-In-cluster only: PostgreSQL (`postgres.yaml`, one server for Keycloak,
-Gitea and Pond; it also creates a database for Gerrit, which keeps its data
+In-cluster only: PostgreSQL (`postgres.yaml`, one server for Pond and
+Gerrit (Keycloak's and Gitea's databases are no longer used),
+it also creates a database for Gerrit, which keeps its data
 in NoteDb instead) and Prometheus (`monitoring.yaml`, scrapes the admin
 console's `/metrics` through its Service with a bearer token).
 
@@ -127,7 +128,7 @@ live video, to the owner and nobody else:
 
 1. Open the address in the phone's browser (iOS Safari plays the stream
    itself; Android Chrome uses the hls.js the page loads). No app, no VNC.
-2. Keycloak asks for the owner's passkey the first time; the session cookie
+2. Dex sends the owner to GitHub the first time; the session cookie
    then lasts a day.
 3. The page is a `<video>` of the bot's screen, about 10 s behind real time.
    It is view-only: for control use `live/vncview.py` from the LAN.
@@ -139,7 +140,7 @@ reachable". The Service `fbot-source` and its
 hand-set EndpointSlice point at that address; change both if it moves.
 
 `fbot-stream/proxy.py` is the proxy (stdlib Python in the stock python image,
-pinned by digest): Keycloak login with PKCE, an owner-only check on the ID
+pinned by digest): Dex login with PKCE, an owner-only check on the ID
 token's e-mail (`POMODORO_OWNER_EMAIL`, verified), a signed cookie, and it
 forwards only `GET`/`HEAD` of `/`, `/stream.m3u8` and `/<name>.ts`, only with a
 session. `python3 -m unittest discover -s apps/vishnefske/fbot-stream` runs
@@ -162,7 +163,7 @@ public Ingress by the IngressRoute `admin-internal` in `admin.yaml`:
   Traefik's view of the client address can be trusted here, when it can't,
   and the `curl` check to run from outside the LAN.
 - `POST /api/enroll` stays public. Operators enrol boards from anywhere with
-  a Keycloak bearer token.
+  a Dex bearer token.
 
 Enrolment answers 503 until the admin pod can sign with the Zenoh CA key
 in the Wyse's TPM. `apps/vishnefske/admin-tpm/` provides that: a device plugin
@@ -194,30 +195,26 @@ the `admin-secrets` Job's image pinned by digest; and, with `admin-tpm/`,
 
 - `ansible/cluster.yml` writes every Secret that holds a credential from a
   private directory that is never committed (`secrets.env` and a few files),
-  and does the one-time setup (Gitea's Keycloak login source). It is
+  and does the one-time setup. It is
   idempotent; `--check --diff` shows drift without changing anything.
 - `pubsub-tls` and `pubsub-users` belong to `edge-ca` on the Wyse; the
   playbook only checks that they exist.
 - `ADMIN_TPM_PIN` (the TPM token PIN, Secret `admin` key `MW_PKI_PIN`) is
   optional and only used with `admin-tpm/` enabled.
 
-Every Secret, its keys and the Keycloak clients to create are listed in
+Every Secret, its keys and the Dex clients (made in the cluster by the `dex-secrets` Job) are listed in
 [`apps/vishnefske/SECRETS.md`](apps/vishnefske/SECRETS.md).
 
 ## Signing in
 
-The `vishnefske` realm is passwordless: there is no password form anywhere in
-it. A **passkey** (WebAuthn passwordless, so Face ID or Touch ID or a security
-key) is the login, and **Google** is the backup and the way in for a first
-sign-in. A new user is created in the admin console with a verified email and
-no password; they sign in with Google once, which links the Google account to
-that user by email, and register a passkey when asked. A Google account that
-matches no existing user is refused rather than creating one.
-
-The **master** realm is left alone and keeps its bootstrap admin password,
-which is the way back in if every passkey is lost. The details, the bootstrap
-steps and the break-glass note are in
-[`apps/vishnefske/SECRETS.md`](apps/vishnefske/SECRETS.md).
+Dex (`https://auth.${SITE_HOST}`) has no password database
+(`enablePasswordDB: false`): the only connector is GitHub OAuth, so the login
+is whatever GitHub asks for (a passkey, if the owner has one there). Dex
+passes no groups on: each app lets in only the owner's verified e-mail
+(`POMODORO_OWNER_EMAIL`), which must be the primary verified address of the
+GitHub account. Another GitHub user can authenticate to Dex but is refused by
+every app. The owner's one-time steps are in
+[`apps/vishnefske/DEX.md`](apps/vishnefske/DEX.md).
 
 ## Placement
 
@@ -225,7 +222,8 @@ The router forwards 80/443 to the APU2. Traefik runs on both nodes with
 `externalTrafficPolicy: Local`, and the static site has a replica on each
 node behind an `internalTrafficPolicy: Local` Service, so the site keeps
 being served by the APU2 alone while the Wyse (control plane) is down.
-PostgreSQL, Keycloak, Gitea, Gerrit, NATS and the edge pub/sub are pinned to the Wyse (RAM).
+PostgreSQL, Gerrit, NATS and the edge pub/sub are pinned to the Wyse (RAM). The APU2 edge (`overlays/edge/apps`) carries the
+static site, aluda, the admin console and Dex.
 Pond (Guacamole and guacd) is pinned to the Wyse too, so VNC reaches the desktops
 from the Wyse's LAN address, the one their firewalls allow. The admin console, Pomodoro, aluda, Prometheus and
 Grafana are not pinned. With `admin-tpm/` enabled, the admin console is
