@@ -460,6 +460,15 @@ class ConfigCase(unittest.TestCase):
         self.assertEqual(cfg.backend, ("fbot-source", 8097))
         self.assertEqual(cfg.client_id, "fbot-stream")
 
+    def test_a_generic_issuer_wins_and_has_dex_endpoints(self):
+        env = {**self.ENV, "OIDC_ISSUER": "https://auth.example.org/"}
+        del env["KEYCLOAK_URL"]
+        cfg = proxy.Config.from_env(env)
+        self.assertEqual(cfg.issuer, "https://auth.example.org")
+        self.assertEqual(cfg.endpoint_base, "https://auth.example.org")
+        kc = proxy.Config.from_env(self.ENV)
+        self.assertEqual(kc.endpoint_base, kc.issuer + "/protocol/openid-connect")
+
     def test_it_refuses_to_run_open_or_unkeyed(self):
         for change in ({"OWNER_EMAIL": ""}, {"SESSION_SECRET": ""}, {"SESSION_SECRET": "short"}):
             with self.assertRaises(ValueError):

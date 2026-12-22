@@ -6,10 +6,10 @@ under a plainer name. This option puts Cloudflare in front of it:
 - **No inbound port for Pond.** An outbound tunnel (`cloudflared`, in the
   cluster) carries it. The router's 80/443 forward stays, for `auth.` and the
   other hosts, but Pond stops answering it from the internet.
-- **A second login before Keycloak.** Cloudflare Access lets only the owner's
+- **A second login before Dex.** Cloudflare Access lets only the owner's
   e-mail through, with a one-time PIN mailed to it (or an identity provider
-  the owner picks). It is not a password. Keycloak's passkey login, the
-  `pond:owner` role and Guacamole's own checks all stay as they are.
+  the owner picks). It is not a password. Dex's GitHub login, the
+  owner-e-mail check and Guacamole's own checks all stay as they are.
 
 It is **off by default.** Merging it changes nothing in the cluster. It
 turns on when the owner adds the `cloudflare-tunnel` component, and turning
@@ -37,7 +37,7 @@ Cloudflare edge ── Access: owner's e-mail + one-time PIN   Traefik ── po
 cloudflared pod (Wyse) ── checks Cf-Access-Jwt-Assertion   │
    │  HTTP/1.1 (WebSocket upgrade)                         │
    ▼                                                       ▼
-Service pond :80 ──▶ oauth2-proxy :4180 ── Keycloak login (auth.<SITE_HOST>, unchanged)
+Service pond :80 ──▶ oauth2-proxy :4180 ── Dex login (auth.<SITE_HOST>, unchanged)
                           ▼
                      Guacamole 127.0.0.1:8080 ──▶ guacd ──VNC──▶ desktops
 
@@ -134,25 +134,23 @@ the apps (and the edge) with the component on and checks that:
 - nothing else changes;
 - the edge (APU2) build is unaffected.
 
-### `auth.<SITE_HOST>` (Keycloak) stays as it is
+### `auth.<SITE_HOST>` (Dex) stays as it is
 
 Today `auth.` resolves DNS-only to the home address and is reached through
 the router's 443 forward, like `pond.` was. Nothing in this change moves it.
 The phone on cell data follows Pond's redirect to `auth.` over that public
-path, signs in with its passkey, and comes back to `pond.` through Cloudflare.
-oauth2-proxy's own calls to Keycloak stay inside the cluster (CoreDNS answers
+path, signs in with GitHub, and comes back to `pond.` through Cloudflare.
+oauth2-proxy's own calls to Dex stay inside the cluster (CoreDNS answers
 `*.<SITE_HOST>` with the APU2).
 
 It is not put behind the tunnel:
 
-- **Access in front of Keycloak** would put a Cloudflare login in front of
-  every app's login, and in front of Google's redirect back to the broker
-  endpoint.
+- **Access in front of Dex** would put a Cloudflare login in front of
+  every app's login, and in front of GitHub's redirect back to Dex's `/callback`.
 - **Behind the tunnel without Access** would add nothing but Cloudflare
   reading every sign-in.
 
-Keycloak's protections are untouched: the passwordless flows, brute-force
-detection, the realm settings.
+Dex's protections are untouched: no password database, GitHub's own login.
 
 ### WebSocket and long-lived streams
 
@@ -211,13 +209,13 @@ Pond, in the clear:**
 - the oauth2-proxy and Guacamole session tokens;
 - the owner's e-mail address.
 
-Keycloak sign-ins are not in it: `auth.` isn't proxied.
+Dex sign-ins are not in it: `auth.` isn't proxied.
 
 | | Port forward (today) | Cloudflare Tunnel + Access |
 |---|---|---|
 | Who can read the traffic | the owner's devices and the cluster; TLS end to end | also Cloudflare (a US company: its staff, its logs, legal requests) |
-| What the internet can reach | Pond's oauth2-proxy (Keycloak login, rate-limited) at the home address | only Cloudflare's Access login; nothing at home for `pond.` |
-| Gates before Guacamole | Keycloak passkey + `pond:owner` + owner e-mail | Access (e-mail PIN) **then** all of those |
+| What the internet can reach | Pond's oauth2-proxy (Dex login, rate-limited) at the home address | only Cloudflare's Access login; nothing at home for `pond.` |
+| Gates before Guacamole | Dex (GitHub login) + owner e-mail | Access (e-mail PIN) **then** all of those |
 | Home address | in DNS for `pond.` | hidden for `pond.`, still in DNS for `auth.` and the apex, so not secret |
 | Works from the home Wi-Fi | only with a LAN DNS override (no hairpin NAT) | `pond.` yes; `auth.` still needs the override, or cell data |
 | Depends on | home internet, router | the same, plus Cloudflare, plus the e-mail account that receives the PIN |
@@ -316,10 +314,10 @@ reads a file from git for a secret.
 
 9. **Test from cell data** (Wi-Fi off):
    - `https://pond.<SITE_HOST>/`: Cloudflare's Access page asks for the
-     e-mail and mails a PIN, then Keycloak asks for the passkey, then Pond.
+     e-mail and mails a PIN, then Dex sends you to GitHub, then Pond.
      Open a desktop and leave it a few minutes to see the WebSocket hold.
    - `curl -sI https://pond.<SITE_HOST>/ | grep -i location`: a redirect to
-     `https://<team>.cloudflareaccess.com/...`, never Pond or Keycloak.
+     `https://<team>.cloudflareaccess.com/...`, never Pond or Dex.
    - `curl -sk -o /dev/null -w '%{http_code}\n' --resolve pond.<SITE_HOST>:443:<home address> https://pond.<SITE_HOST>/`:
      **403**. The port forward no longer leads to Pond. Get the home address
      from `dig +short auth.<SITE_HOST>`. **This check must pass**. If it
@@ -343,7 +341,7 @@ reads a file from git for a secret.
    ```
 
    `auth.` is in it because the router has no hairpin NAT. Open
-   `https://pond.<SITE_HOST>/`: Keycloak, then Pond, with no Access step. From
+   `https://pond.<SITE_HOST>/`: Dex, then Pond, with no Access step. From
    a machine outside 192.168.1.0/24 the same thing answers 403. Remove the
    lines afterwards.
 
@@ -368,10 +366,10 @@ scripts say "unchanged" for what still exists).
 
 - **Cloudflare reads the stream** ([Privacy](#privacy-cloudflare-sees-pond)).
 - **The PIN goes to an e-mail account.** Whoever reads that mailbox passes
-  Access. If `OWNER_EMAIL` is the Google account that is also Keycloak's
-  backup login, **one account opens both gates**. Use an identity provider
-  with a different factor (`ACCESS_IDP_ID`, e.g. GitHub with a security key),
-  or make sure that Google account has a security key.
+  Access. If `OWNER_EMAIL` is the mailbox behind the GitHub account that logs in to
+  Dex, **one account opens both gates**. Use an identity provider with a
+  different factor (`ACCESS_IDP_ID`), or protect that mailbox with a
+  security key.
 - **The tunnel token is a key to Pond's traffic.** Anyone holding it can run
   a connector for the tunnel. Cloudflare then spreads requests across both
   connectors, so the thief receives some of the owner's already-authenticated
@@ -381,7 +379,7 @@ scripts say "unchanged" for what still exists).
   (a new tunnel, new token, the CNAME repointed), then replace the Secret.
 - **The Cloudflare account becomes part of the perimeter.** Whoever controls
   it can loosen the Access policy, route `pond.` elsewhere (a convincing
-  phishing page), or read the traffic. It can't get past Keycloak and
+  phishing page), or read the traffic. It can't get past Dex and
   oauth2-proxy. Protect it with a security key, and delete the API token
   after setup.
 - **No hardening headers on the tunnel path** besides the zone's HSTS (step
@@ -391,7 +389,7 @@ scripts say "unchanged" for what still exists).
   `SameSite=Lax` and so are not sent inside a cross-site frame. A Cloudflare
   *Response Header Transform Rule* for `pond.` could add the headers back; not
   done here.
-- **The LAN skips Access.** Any device on 192.168.1.0/24 reaches the Keycloak
+- **The LAN skips Access.** Any device on 192.168.1.0/24 reaches the Dex
   login as before. The allow-list trusts the TCP peer address. A host off
   the LAN can't fake one, but every device on it is admitted.
 - **The LAN-only rule depends on Traefik seeing real client addresses**
@@ -400,7 +398,7 @@ scripts say "unchanged" for what still exists).
   gets 403 too. If instead the **router** SNATs the forwarded traffic to its
   own LAN address (a firmware change, a setting), or a LAN-side proxy relays
   to Traefik, the internet arrives as a LAN address and **gets past the
-  rule**: Pond is back to Keycloak only, without Access. The step 9
+  rule**: Pond is back to Dex only, without Access. The step 9
   `--resolve` check catches this. Rerun it after router changes.
 - **The JWT check needs Cloudflare's key endpoint.** If cloudflared can't
   fetch `<team>.cloudflareaccess.com/cdn-cgi/access/certs`, requests fail.
@@ -425,7 +423,7 @@ was not touched.** In particular, not tested:
 - the JWT check on real traffic, WebSockets through the edge, renewal of
   `pond-tls` through the tunnel;
 - `pond-lan-only` against real client addresses through ServiceLB;
-- the phone flow: the PIN, then Keycloak, then Pond.
+- the phone flow: the PIN, then Dex, then Pond.
 
 What *was* run:
 

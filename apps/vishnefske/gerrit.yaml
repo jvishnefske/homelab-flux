@@ -1,5 +1,10 @@
-# Gerrit (git.${SITE_HOST}), OAuth login through Keycloak. Gerrit keeps its
-# data in NoteDb on the site volume; it doesn't use the postgres database.
+# Gerrit (git.${SITE_HOST}), OAuth login through Dex (auth.${SITE_HOST}) via the
+# oauth plugin's dex provider (DEX_URL; client `gerrit`, secret from dex-clients).
+# Needs the vishnefske/gerrit image built from vishnefske.com with DEX_URL
+# support (PR #11): bump the tag in kustomization.yaml to that build before
+# this reaches the Wyse; older images ignore DEX_URL and still need Keycloak.
+# Gerrit is Wyse-only (not on the edge). It keeps its data in NoteDb on the
+# site volume; it doesn't use the postgres database.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -34,13 +39,11 @@ spec:
           imagePullPolicy: Never
           env:
             - { name: CANONICAL_WEB_URL, value: "https://git.${SITE_HOST}/" }
-            - { name: KEYCLOAK_URL, value: "https://auth.${SITE_HOST}" }
-            - { name: KEYCLOAK_REALM, value: vishnefske }
+            - { name: DEX_URL, value: "https://auth.${SITE_HOST}" }
             - { name: OAUTH_CLIENT_ID, value: gerrit }
             - { name: JAVA_OPTS, value: "-Xmx640m" }
-          # OAUTH_CLIENT_SECRET
-          envFrom:
-            - secretRef: { name: gerrit }
+            - name: OAUTH_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: dex-clients, key: gerrit } }
           ports: [{ name: http, containerPort: 8080 }]
           startupProbe:
             tcpSocket: { port: http }

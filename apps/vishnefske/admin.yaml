@@ -1,5 +1,5 @@
 # Middleware admin console (admin.${SITE_HOST}): owner-only login through
-# Keycloak (client `admin`), NATS channel metrics, mTLS certificate requests
+# Dex (client `admin`), NATS channel metrics, mTLS certificate requests
 # that the Wyse signer fulfils, and /metrics for Prometheus. Source:
 # vishnefske.com/admin. Holds no CA key: signing happens on the Wyse. Board
 # enrolment (POST /api/enroll) signs in this pod only with `admin-tpm/`
@@ -7,7 +7,7 @@
 #
 # Exposure: the Ingress `admin` serves everything on the host, including
 # POST /api/enroll (public on purpose: operators enrol boards from anywhere
-# with a Keycloak bearer token). The IngressRoute `admin-internal` at the end
+# with a Dex bearer token). The IngressRoute `admin-internal` at the end
 # takes two path prefixes away from it: /metrics (Prometheus scrapes the
 # Service, never the Ingress) and /api/signer/ (the Wyse signer only).
 apiVersion: v1
@@ -44,8 +44,8 @@ spec:
           env:
             - { name: PUBLIC_URL, value: "https://admin.${SITE_HOST}" }
             - { name: OWNER_EMAIL, value: "${POMODORO_OWNER_EMAIL}" }
-            - { name: KEYCLOAK_URL, value: "https://auth.${SITE_HOST}" }
-            - { name: KEYCLOAK_REALM, value: vishnefske }
+            # Dex (DEX.md): the issuer is the bare auth host, no /realms/...
+            - { name: OIDC_ISSUER, value: "https://auth.${SITE_HOST}" }
             - { name: OIDC_CLIENT_ID, value: admin }
             - { name: NATS_MONITOR_URL, value: "http://pubsub:8222" }
             - { name: GRAFANA_URL, value: "https://grafana.${SITE_HOST}" }

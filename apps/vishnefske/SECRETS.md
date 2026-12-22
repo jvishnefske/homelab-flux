@@ -1,7 +1,7 @@
 # Secrets (created out of band, never committed)
 
 `ansible/cluster.yml` creates all of them from a private directory
-(`secrets.env`, `nats-server.conf`, optional `vishnefske-realm.json` and
+(`secrets.env`, `nats-server.conf`, optional
 `pond-connections.json`; default
 `~/backup/vishnefske-server/k8s-secrets`, or set `SECRETS_DIR`) and is
 idempotent, so it doubles as a drift check:
@@ -14,8 +14,7 @@ ansible-playbook cluster.yml                  # converge
 
 It targets `~/.kube/homelab.yaml` unless `KUBECONFIG` is set, rolls the
 Deployments that use a Secret it changed (`-e restart=false` to skip), checks
-that the edge-ca Secrets (`pubsub-tls`, `pubsub-users`) exist, registers
-Gitea's Keycloak login source if it's missing. Values never reach the log
+that the edge-ca Secrets (`pubsub-tls`, `pubsub-users`) exist. Values never reach the log
 unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 `ansible` package) and the `kubernetes` Python library
 (`sudo apt install python3-kubernetes`).
@@ -23,19 +22,17 @@ unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 | Secret | Namespace | Keys | Used by |
 |---|---|---|---|
 | `cluster-vars` | flux-system | `SITE_HOST`, `LETSENCRYPT_EMAIL`, `POMODORO_OWNER_EMAIL` | Flux `postBuild.substituteFrom` |
-| `db-credentials` | vishnefske | `POSTGRES_USER/PASSWORD`, `{KEYCLOAK,GITEA,GERRIT,POND}_DB_{NAME,USER,PASSWORD}` | postgres, keycloak, gitea, pond (its database and role are made by the `pond-db` Job, not by postgres's `DATABASES`) |
-| `keycloak` | vishnefske | `KC_BOOTSTRAP_ADMIN_USERNAME/PASSWORD` | keycloak (temporary admin on first start) |
-| `keycloak-realm` | vishnefske | `vishnefske-realm.json` | keycloak, imported if the realm is missing |
-| `gitea` | vishnefske | `GITEA__security__SECRET_KEY`, `GITEA__security__INTERNAL_TOKEN`, `GITEA__oauth2__JWT_SECRET` | gitea |
-| `gerrit` | vishnefske | `OAUTH_CLIENT_SECRET` (Keycloak client `gerrit`) | gerrit |
+| `db-credentials` | vishnefske | `POSTGRES_USER/PASSWORD`, `{KEYCLOAK,GITEA,GERRIT,POND}_DB_{NAME,USER,PASSWORD}` | postgres, pond (its database and role are made by the `pond-db` Job, not by postgres's `DATABASES`) |
+| `dex-github` | vishnefske | `client-id`, `client-secret` of the owner's GitHub OAuth app; made **by hand** (`kubectl create secret generic`, [DEX.md](DEX.md)), never committed. Until it exists the dex pod waits (`CreateContainerConfigError`) | dex |
+| `dex-clients` | vishnefske | one random client secret per Dex client (`admin`, `express`, `grafana`, `gerrit`, `pond`, `fbot-stream`, `pomodoro`); made in the cluster by the `dex-secrets` Job, only what is missing. Not from `secrets.env` | dex, and the apps' own Secrets below |
 | `nats-config` | vishnefske | `nats-server.conf` | nats |
-| `pomodoro` | vishnefske | `SESSION_SECRET`, `OIDC_CLIENT_SECRET` (Keycloak client `pomodoro`) | pomodoro |
-| `admin` | vishnefske | `SESSION_SECRET`, `SIGNER_TOKEN`, `METRICS_TOKEN` (random), `OIDC_CLIENT_SECRET` (Keycloak client `admin`); made in the cluster by the `admin-secrets` Job, not from `secrets.env`. `MW_PKI_PIN` (only with `admin-tpm/`) is piped from the Wyse by `just admin-tpm-pin` | admin |
-| `grafana` | vishnefske | `GF_SECURITY_ADMIN_PASSWORD` (break-glass), `GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET` (Keycloak client `grafana`) | grafana |
+| `pomodoro` | vishnefske | `SESSION_SECRET`, `OIDC_CLIENT_SECRET` (Dex client `pomodoro`) | pomodoro |
+| `admin` | vishnefske | `SESSION_SECRET`, `SIGNER_TOKEN`, `METRICS_TOKEN` (random), `OIDC_CLIENT_SECRET` (Dex client `admin`); made in the cluster by the `admin-secrets` Job, not from `secrets.env`. `MW_PKI_PIN` (only with `admin-tpm/`) is piped from the Wyse by `just admin-tpm-pin` | admin |
+| `grafana` | vishnefske | `GF_SECURITY_ADMIN_PASSWORD` (break-glass), `GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET` (Dex client `grafana`) | grafana |
 | `prometheus-scrape` | vishnefske | `token` (same value as admin's `METRICS_TOKEN`); made by the `admin-secrets` Job | prometheus |
-| `express` | vishnefske | `EQUUS_PKCS11_PIN`, `EQUUS_PKCS11_SO_PIN` (the SoftHSM token's PINs, random), `EQUUS_OIDC_CLIENT_SECRET` (Keycloak client `express`); made in the cluster by the `express-secrets` Job, which also makes the client and the `express-admins` group. Not from `secrets.env` | equus-express |
-| `fbot-stream` | vishnefske | `SESSION_SECRET` (random), `OIDC_CLIENT_SECRET` (Keycloak client `fbot-stream`); made in the cluster by the `fbot-stream-secrets` Job, which also makes the client. Not from `secrets.env` | fbot-stream |
-| `pond` | vishnefske | `OIDC_CLIENT_SECRET` (Keycloak client `pond`), `COOKIE_SECRET` (random, oauth2-proxy's cookie key); made in the cluster by the `pond-secrets` Job, which also makes the client and its role `pond:owner` on the owner. Not from `secrets.env` | pond (its oauth2-proxy) |
+| `express` | vishnefske | `EQUUS_PKCS11_PIN`, `EQUUS_PKCS11_SO_PIN` (the SoftHSM token's PINs, random), `EQUUS_OIDC_CLIENT_SECRET` (Dex client `express`); made in the cluster by the `express-secrets` Job, which copies the client secret from `dex-clients`. Not from `secrets.env` | equus-express |
+| `fbot-stream` | vishnefske | `SESSION_SECRET` (random), `OIDC_CLIENT_SECRET` (Dex client `fbot-stream`); made in the cluster by the `fbot-stream-secrets` Job, which copies the client secret from `dex-clients`. Not from `secrets.env` | fbot-stream |
+| `pond` | vishnefske | `OIDC_CLIENT_SECRET` (Dex client `pond`), `COOKIE_SECRET` (random, oauth2-proxy's cookie key); made in the cluster by the `pond-secrets` Job, which copies the client secret from `dex-clients`. Not from `secrets.env` | pond (its oauth2-proxy) |
 | `pond-connections` | vishnefske | `pond-connections.json` (file in the secrets directory: each desktop's name, LAN address, port, VNC password; optional) | the `pond-db` Job ([POND.md](POND.md)) |
 | `cloudflared` | vishnefske | `TUNNEL_TOKEN` (the Cloudflare Tunnel `pond`'s token, from `scripts/cloudflare-tunnel.sh --print-token`; secrets.env `CLOUDFLARE_TUNNEL_TOKEN`, made only when that key is there). Only with the opt-in `cloudflare-tunnel` component; after a rotation, `kubectl -n vishnefske rollout restart deploy/cloudflared` (the playbook doesn't restart it: the Deployment may not exist) | cloudflared ([CLOUDFLARE.md](CLOUDFLARE.md)) |
 | `zenohd-tls` | vishnefske | `ca` (the mesh CA), `cert`, `key` (the router's); issued from the SoftHSM mesh CA (`scripts/zenoh-pki.sh server` in middleware), created with `kubectl create secret generic zenohd-tls --from-file=...`, never committed | mesh-zenohd ([MESH.md](MESH.md)) |
@@ -63,13 +60,13 @@ user means regenerating both `updates-dictionary` and
 
 ## One-time setup after the first start
 
-- **Gitea → Keycloak login**: done by the playbook (source named `keycloak`
-  to match the realm's redirect URI `/user/oauth2/keycloak/callback`).
+- **Dex**: create the GitHub OAuth app and the Secret `dex-github` by hand
+  ([DEX.md](DEX.md), with the exact command). The `dex-secrets` Job makes
+  `dex-clients`. Gitea is disabled; there is no login source to register.
 - **Admin console**: nothing to do. The `admin-secrets` Job
-  (`apps/vishnefske/admin-secrets.yaml`) creates the Keycloak clients `admin`
-  (console login, redirect `https://admin.<SITE_HOST>/auth/callback`) and
-  `mwctl` (device flow, audience `admin`, for `mwctl auth login` and board
-  enrolment), and the Secrets `admin` and `prometheus-scrape`, only where they
+  (`apps/vishnefske/admin-secrets.yaml`) takes the Dex client `admin`'s secret
+  (console login, redirect `https://admin.<SITE_HOST>/auth/callback`) from
+  `dex-clients`, and makes the Secrets `admin` and `prometheus-scrape`, only where they
   are missing. No value passes through a file. Rerun with `just admin-secrets`.
   With `admin-tpm/` (ADMIN-TPM.md), `just admin-tpm-pin` pipes the Wyse's
   token PIN into `admin`. The Wyse signer needs `SIGNER_TOKEN`
@@ -79,7 +76,7 @@ user means regenerating both `updates-dictionary` and
   `secrets.env`, and put `pond-connections.json` (from
   `pond/connections.example.json`) in the secrets directory; the
   playbook then reruns the `pond-db` Job (`just pond-db` shows its
-  log). The Keycloak client `pond` (confidential, code flow with PKCE
+  log). The Dex client `pond` (confidential, code flow with PKCE
   S256, redirect `https://pond.<SITE_HOST>/oauth2/callback`, password grant
   off), its client role `pond:owner` on the owner and nobody else, and
   Secret `pond` come from the `pond-secrets` Job: nothing to create
@@ -90,87 +87,21 @@ user means regenerating both `updates-dictionary` and
   file in git. The tunnel token goes in `secrets.env` as
   `CLOUDFLARE_TUNNEL_TOKEN` (the playbook makes Secret `cloudflared`), or
   straight into the cluster with `--print-token | kubectl create secret`.
-- **Grafana → Keycloak login**: create a confidential client `grafana` in the
-  `vishnefske` realm with redirect `https://grafana.<SITE_HOST>/login/generic_oauth`;
-  its secret goes in `secrets.env` as `OIDC_GRAFANA_SECRET`, with
-  `GRAFANA_ADMIN_PASSWORD` (`openssl rand -hex 32`).
-- **Pomodoro → Keycloak login**: create a confidential client `pomodoro` in the
-  `vishnefske` realm with redirect URI `https://timer.<SITE_HOST>/auth/callback`.
-  Put its secret in `secrets.env` as `OIDC_POMODORO_SECRET`. The owner user
-  (`POMODORO_OWNER_EMAIL`) needs a verified email address in Keycloak.
-- **Keycloak realm settings and Google sign-in**: the `keycloak-config` Job
-  (`apps/vishnefske/keycloak-config.yaml`) makes the realm passwordless (see
-  **Signing in** below) and, when Secret `google-oauth` exists, makes the
-  identity provider `google`: every app behind Keycloak gets a Google button,
-  for users that already exist. A Google account with no matching local user
-  is refused, not created. Make the Secret with
-  `just google-oauth`: it pipes the client id and secret out of `~/.env`
-  (or the file you name) into the cluster, writes no file and prints no
-  value. In Google Cloud Console the OAuth client needs the authorized
-  redirect URI `https://auth.<SITE_HOST>/realms/vishnefske/broker/google/endpoint`.
-  A rotated secret is applied by running `just google-oauth` again.
-  The same Job also gives every client in the realm the `email` and `profile`
-  scopes (the realm import left them out, so each app's
-  `scope=openid email profile` came back as `invalid_scope`), requires PKCE
-  S256 on client `admin`, turns the OAuth password grant off on every client,
-  keeps the owner in the group `express-admins`, and prints whether the
-  owner's account is ready to sign in. Its log is the place to look when a
-  login fails: `just keycloak-config` reruns it.
-- **Signing in (passwordless)**: the `vishnefske` realm has no password form
-  anywhere. A **passkey** (WebAuthn passwordless: Face ID, Touch ID, or a
-  security key) is the login, and **Google** is the backup and the way in for
-  the first sign-in. The login page asks for an identifier and offers the
-  passkey and a Google button; there is no password field, no "forgot
-  password" link and no registration link, and the OAuth password grant is
-  off on every client.
-  - **Bootstrapping an account** (how the owner gets in the first time, and
-    how any new user does): the user must already exist in the realm with a
-    **verified email** that matches their Google address, and no password.
-    They open an app, choose **Sign in with Google**, and Keycloak links the
-    Google account to the existing local user by email. The owner is then
-    asked to **register a passkey** straight away, because the Job sets the
-    `webauthn-register-passwordless` required action on the owner while the
-    owner has no passkey. After that, the passkey is the login and Google
-    stays as the backup.
-  - A user who has no passkey yet and types their identifier gets a dead end
-    — Keycloak's plain **"Access denied"** — never a password prompt. That is
-    deliberate twice over: offering passkey *registration* from the login page
-    would let anyone who knows a username enrol their own passkey on that
-    account, and a message explaining the refusal would tell an
-    unauthenticated visitor that the identifier is a real account and how it
-    signs in. So the page says nothing useful. **If you hit this, you have no
-    passkey yet: use Sign in with Google.**
-  - **Brute-force detection is on**, with temporary lockouts only. Ten
-    failures, or two in quick succession, lock the account for a minute,
-    growing a minute at a time to a fifteen-minute cap, and it always expires
-    by itself. A locked account can still sign in with Google and register a
-    passkey — the lockout guards this realm's own authentication, not the
-    broker path — so being locked out never closes the way back in.
-  - Any user who has a passkey or a Google identity has their `password`
-    credential deleted by the Job. A user with neither keeps what they have,
-    because removing it would leave them no way in; the Job logs that instead.
-  - **Break glass**: the **master** realm is untouched and still has its
-    bootstrap admin and password (Secret `keycloak`,
-    `KC_BOOTSTRAP_ADMIN_USERNAME/PASSWORD`). Sign in to
-    `https://auth.<SITE_HOST>/admin/` as that admin to reset a user in the
-    `vishnefske` realm: delete a stale passkey credential, re-add the
-    `webauthn-register-passwordless` required action, or re-link Google. That
-    is the way back in if every passkey is lost.
-- **Keycloak users**: the realm is imported without users, and self-registration
-  is off, so create them in the admin console: **Users > Add user**, with the
-  email set and **Email verified** on, and **no password**. The admin console
-  admits only the owner email (`POMODORO_OWNER_EMAIL`), and it must be
-  verified. The first account to log in to Gerrit becomes its administrator.
-
-  **Set the username to the same address as the email, or to something that
-  is not an email address at all.** Keycloak's broker matches a Google login
-  against local *usernames* as well as emails (the realm allows signing in
-  with an email, so it tries the Google address as a username too), and on a
-  username match it links without comparing the email. A user whose username
-  is an address they do not own — say username `someone@gmail.com` with
-  verified email `someone@example.com` — could therefore be signed into by
-  whoever owns that Google address. Username equal to the verified email makes
-  the two checks the same check.
-  The `keycloak-config` Job's log says in one line whether that account is
-  usable (`owner readiness: ...`): enabled, email verified, and whether it
-  has a passkey or a federated identity to bootstrap one with.
+- **Grafana and Pomodoro → Dex login**: the clients `grafana` and `pomodoro`
+  are static clients of Dex (redirects
+  `https://grafana.<SITE_HOST>/login/generic_oauth` and
+  `https://timer.<SITE_HOST>/auth/callback`). Their secrets come from
+  `dex-clients`; `GRAFANA_ADMIN_PASSWORD` (break-glass, `openssl rand -hex 32`)
+  still goes in `secrets.env`. The owner (`POMODORO_OWNER_EMAIL`) must be the
+  primary **verified** e-mail of the GitHub account.
+- **Signing in (passwordless)**: Dex has `enablePasswordDB: false`; the only
+  connector is GitHub OAuth. There is no password form anywhere. Dex sends no
+  groups or roles, so every app authorizes by the owner's verified e-mail
+  (admin, Pomodoro, fbot-stream, Grafana's role mapping, oauth2-proxy's
+  e-mail list, equus-express's policy). Any other GitHub user can finish
+  Dex's login but is refused by each app. There is no break-glass password:
+  if GitHub is unreachable, `kubectl` on the node is the way in
+  (Grafana keeps its local `admin` break-glass login).
+- **Keycloak is gone**: its realm, users, passkeys and groups were not
+  migrated (a single owner user, nothing to export). The owner now signs in
+  with GitHub; a passkey, if wanted, is registered on GitHub itself.

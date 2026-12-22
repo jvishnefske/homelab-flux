@@ -1,0 +1,208 @@
+# Dex (auth.${SITE_HOST}): the OIDC provider for every login on the site, in
+# place of Keycloak. See DEX.md.
+#
+# Passwordless: there is no password database (enablePasswordDB: false). The
+# only connector is GitHub OAuth, so people sign in with whatever GitHub
+# accepts from the owner (passkey, security key, device prompt).
+#
+# Storage is SQLite on a 100Mi volume: it survives restarts, needs no CRDs
+# or cluster-wide RBAC (Dex's kubernetes storage needs both), and is the
+# lightest thing that fits the 1.8 GB edge node.
+#
+# Dex does not decide who may sign in: any GitHub account can authenticate
+# here. Each client authorizes the owner's verified e-mail itself (admin,
+# pomodoro, fbot-stream, express, grafana and pond all do; DEX.md has the
+# table). Dex's GitHub connector sends no groups unless an org is configured.
+#
+# Needs two Secrets: dex-clients (made in the cluster by the dex-secrets Job
+# in dex-secrets.yaml) and dex-github (made by the OWNER from a GitHub OAuth
+# app, DEX.md). Both are referenced with optional: false, so until the owner
+# makes dex-github the pod just waits in CreateContainerConfigError: it does
+# not start, so it neither crash-loops nor takes memory, and Flux is not held
+# up (the Kustomization does not wait for pods).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dex-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 100Mi } }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dex-config
+data:
+  # ${SITE_HOST} is Flux's; $${NAME} reaches Dex as ${NAME}, which Dex
+  # expands from its environment (connector and storage config only).
+  config.yaml: |
+    issuer: https://auth.${SITE_HOST}
+    storage:
+      type: sqlite3
+      config:
+        file: /data/dex.db
+    web:
+      http: 0.0.0.0:5556
+    enablePasswordDB: false
+    oauth2:
+      # Code flow (with PKCE) and the device grant `mwctl auth login` uses.
+      responseTypes: [code]
+      grantTypes:
+        - authorization_code
+        - refresh_token
+        - urn:ietf:params:oauth:grant-type:device_code
+      skipApprovalScreen: true
+    expiry:
+      idTokens: 15m
+      signingKeys: 6h
+      authRequests: 10m
+      deviceRequests: 5m
+      refreshTokens:
+        validIfNotUsedFor: 168h
+        absoluteLifetime: 720h
+    connectors:
+      - type: github
+        id: github
+        name: GitHub
+        config:
+          clientID: $${GITHUB_CLIENT_ID}
+          clientSecret: $${GITHUB_CLIENT_SECRET}
+          redirectURI: https://auth.${SITE_HOST}/callback
+          loadAllGroups: false
+    staticClients:
+      - id: admin
+        name: Admin console
+        secretEnv: ADMIN_SECRET
+        redirectURIs: ["https://admin.${SITE_HOST}/auth/callback"]
+        # mwctl may ask for `audience:server:client_id:admin`, so its access token
+        # carries aud=[admin, mwctl]; /api/enroll requires that audience.
+        trustedPeers: [mwctl]
+      - id: express
+        name: equus-express
+        secretEnv: EXPRESS_SECRET
+        redirectURIs: ["https://express.${SITE_HOST}/auth/callback"]
+      - id: grafana
+        name: Grafana
+        secretEnv: GRAFANA_SECRET
+        redirectURIs: ["https://grafana.${SITE_HOST}/login/generic_oauth"]
+      - id: gerrit
+        name: Gerrit
+        secretEnv: GERRIT_SECRET
+        redirectURIs: ["https://git.${SITE_HOST}/oauth"]
+      - id: pond
+        name: Pond
+        secretEnv: POND_SECRET
+        redirectURIs: ["https://pond.${SITE_HOST}/oauth2/callback"]
+      - id: fbot-stream
+        name: fbot-stream
+        secretEnv: FBOT_STREAM_SECRET
+        redirectURIs: ["https://fbot.${SITE_HOST}/auth/callback"]
+      - id: pomodoro
+        name: Pomodoro
+        secretEnv: POMODORO_SECRET
+        redirectURIs: ["https://timer.${SITE_HOST}/auth/callback"]
+      # Public: the device grant (`mwctl auth login`) and aluda's sign-in.
+      - id: mwctl
+        name: mwctl
+        public: true
+        redirectURIs: ["https://aluda.${SITE_HOST}/"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dex
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: dex }
+  template:
+    metadata:
+      labels: { app: dex }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: dex
+          image: ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
+          imagePullPolicy: IfNotPresent
+          args: [dex, serve, /etc/dex/config.yaml]
+          env:
+            # Keep the Go heap under the 128Mi limit.
+            - { name: GOMEMLIMIT, value: 96MiB }
+            - name: GITHUB_CLIENT_ID
+              valueFrom: { secretKeyRef: { name: dex-github, key: client-id, optional: false } }
+            - name: GITHUB_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: dex-github, key: client-secret, optional: false } }
+            - name: ADMIN_SECRET
+              valueFrom: { secretKeyRef: { name: dex-clients, key: admin, optional: false } }
+            - name: EXPRESS_SECRET
+              valueFrom: { secretKeyRef: { name: dex-clients, key: express, optional: false } }
+            - name: GRAFANA_SECRET
+              valueFrom: { secretKeyRef: { name: dex-clients, key: grafana, optional: false } }
+            - name: GERRIT_SECRET
+              valueFrom: { secretKeyRef: { name: dex-clients, key: gerrit, optional: false } }
+            - name: POND_SECRET
+              valueFrom: { secretKeyRef: { name: dex-clients, key: pond, optional: false } }
+            - name: FBOT_STREAM_SECRET
+              valueFrom: { secretKeyRef: { name: dex-clients, key: fbot-stream, optional: false } }
+            - name: POMODORO_SECRET
+              valueFrom: { secretKeyRef: { name: dex-clients, key: pomodoro, optional: false } }
+          ports: [{ name: http, containerPort: 5556 }]
+          readinessProbe:
+            httpGet: { path: /healthz/ready, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz/live, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          volumeMounts:
+            - { name: config, mountPath: /etc/dex, readOnly: true }
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+      volumes:
+        - name: config
+          configMap: { name: dex-config }
+        - name: data
+          persistentVolumeClaim: { claimName: dex-data }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 8Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dex
+spec:
+  selector: { app: dex }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dex
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: ["auth.${SITE_HOST}"]
+      secretName: dex-tls
+  rules:
+    - host: "auth.${SITE_HOST}"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: dex, port: { name: http } } }

@@ -1,26 +1,24 @@
 kubeconfig := env_var_or_default("KUBECONFIG", env_var("HOME") + "/.kube/homelab.yaml")
 kubectl := "kubectl --kubeconfig " + kubeconfig + " -n vishnefske"
 
-# Rerun the Job that makes the admin console's Secrets and Keycloak clients
+# Rerun the Jobs that make Dex's client secrets and the admin console's Secrets
 # (only what is missing; apps/vishnefske/admin-secrets.yaml).
 admin-secrets:
-    {{kubectl}} delete job admin-secrets --ignore-not-found
+    {{kubectl}} delete job dex-secrets admin-secrets --ignore-not-found
     flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
 
-# Rerun the Job that makes equus-express's Secret, Keycloak client and the
-# express-admins group (only what is missing; apps/vishnefske/express-secrets.yaml).
+# Rerun the Job that makes equus-express's Secret (only what is missing; apps/vishnefske/express-secrets.yaml).
 express-secrets:
     {{kubectl}} delete job express-secrets --ignore-not-found
     flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
 
-# Rerun the Job that makes fbot-stream's Secret and Keycloak client (only what
+# Rerun the Job that makes fbot-stream's Secret (only what
 # is missing; apps/vishnefske/fbot-stream-secrets.yaml).
 fbot-stream-secrets:
     {{kubectl}} delete job fbot-stream-secrets --ignore-not-found
     flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
 
-# Rerun the Job that makes Pond's Keycloak client, its role
-# pond:owner on the owner, and Secret pond (only what is missing;
+# Rerun the Job that makes Secret pond (only what is missing;
 # apps/vishnefske/pond-secrets.yaml).
 pond-secrets:
     {{kubectl}} delete job pond-secrets --ignore-not-found
@@ -42,36 +40,6 @@ pond-db:
 # curl: `nix shell nixpkgs#postgresql_17 nixpkgs#curl`.
 pond-db-test:
     apps/vishnefske/pond/db-test.sh
-
-# (The passwordless browser flow, the passkey policy, registration off, and
-# the Google identity provider if Secret google-oauth exists;
-# apps/vishnefske/keycloak-config.yaml.)
-# Rerun the Job that applies Keycloak's realm settings
-keycloak-config:
-    {{kubectl}} delete job keycloak-config --ignore-not-found
-    flux --kubeconfig {{kubeconfig}} reconcile kustomization apps --with-source
-
-# (The id may be called GOOGLE_OAUTH_CLIENT_ID or the misspelled
-# GOOGEL_OAUTH_CLIENT_ID; no new file is written and no value is printed.)
-# Google sign-in: pipe the OAuth client from ~/.env (or ENVFILE) into the cluster, then configure Keycloak
-google-oauth envfile=(env_var("HOME") + "/.env"):
-    #!/usr/bin/env bash
-    set -euo pipefail
-    get() { # the first of the names that the file defines, quotes stripped
-      local n v
-      for n in "$@"; do
-        v=$(sed -n -E "s/^(export +)?${n}=//p" "{{envfile}}" | head -1 | sed -E "s/^[\"']//; s/[\"']\$//")
-        [ -n "$v" ] && { printf '%s' "$v"; return; }
-      done
-    }
-    id=$(get GOOGLE_OAUTH_CLIENT_ID GOOGEL_OAUTH_CLIENT_ID)
-    secret=$(get GOOGLE_OAUTH_CLIENT_SECRET GOOGEL_OAUTH_CLIENT_SECRET)
-    [ -n "$id" ] && [ -n "$secret" ] || { echo "no Google OAuth client id and secret in {{envfile}}" >&2; exit 1; }
-    printf 'client-id=%s\nclient-secret=%s\n' "$id" "$secret" \
-      | {{kubectl}} create secret generic google-oauth --from-env-file=/dev/stdin --dry-run=client -o yaml \
-      | {{kubectl}} apply -f - >/dev/null
-    echo "Secret google-oauth set (id ${#id} chars, secret ${#secret} chars)"
-    just keycloak-config
 
 # The Wyse's TPM token PIN into Secret admin (MW_PKI_PIN, for admin-tpm/),
 # piped from the host: it is never written to a file here. WYSE: ssh target.

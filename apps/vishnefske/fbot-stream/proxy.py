@@ -68,6 +68,7 @@ class Config:
         backend_url: str,
         session_ttl: int = 24 * 3600,
         upstream_timeout: float = 10.0,
+        oidc_issuer: str = "",
     ):
         if not owner_email:
             raise ValueError("OWNER_EMAIL is empty: refusing to run with nobody allowed in")
@@ -75,7 +76,15 @@ class Config:
             raise ValueError("SESSION_SECRET is missing or too short")
         self.public_url = public_url.rstrip("/")
         self.owner_email = owner_email.strip().lower()
-        self.issuer = f"{keycloak_url.rstrip('/')}/realms/{realm}"
+        # A generic issuer (Dex: https://auth.example.org) wins; its endpoints are
+        # <issuer>/auth and <issuer>/token. Without one, the Keycloak realm URL and
+        # its protocol/openid-connect paths.
+        if oidc_issuer:
+            self.issuer = oidc_issuer.rstrip("/")
+            self.endpoint_base = self.issuer
+        else:
+            self.issuer = f"{keycloak_url.rstrip('/')}/realms/{realm}"
+            self.endpoint_base = f"{self.issuer}/protocol/openid-connect"
         self.client_id = client_id
         self.client_secret = client_secret
         self.key = session_secret.encode()
@@ -95,7 +104,8 @@ class Config:
         return cls(
             public_url=env["PUBLIC_URL"],
             owner_email=env.get("OWNER_EMAIL", ""),
-            keycloak_url=env["KEYCLOAK_URL"],
+            keycloak_url=env.get("KEYCLOAK_URL", ""),
+            oidc_issuer=env.get("OIDC_ISSUER", ""),
             realm=env.get("KEYCLOAK_REALM", "vishnefske"),
             client_id=env.get("OIDC_CLIENT_ID", "fbot-stream"),
             client_secret=env["OIDC_CLIENT_SECRET"],
@@ -193,7 +203,7 @@ def exchange_code(cfg: Config, code: str, verifier: str) -> dict:
             "code_verifier": verifier,
         }
     ).encode()
-    req = urllib.request.Request(f"{cfg.issuer}/protocol/openid-connect/token", data=form)
+    req = urllib.request.Request(f"{cfg.endpoint_base}/token", data=form)
     with urllib.request.urlopen(req, timeout=10) as res:
         return json.load(res)
 
@@ -284,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
             }
         )
         self.redirect(
-            f"{cfg.issuer}/protocol/openid-connect/auth?{query}",
+            f"{cfg.endpoint_base}/auth?{query}",
             [cookie(LOGIN_COOKIE, pending, LOGIN_TTL)],
         )
 
