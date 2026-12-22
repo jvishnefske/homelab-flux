@@ -33,11 +33,20 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Stage the Flux-consumed directories
+        # Allowlist: only what a Flux Kustomization reads (clusters/ holds the
+        # sync roots, overlays/ and apps/ and infrastructure/ the payloads;
+        # overlays/ references the others via ../../../). ansible/, scripts/,
+        # docs, .github/ and anything added later stay out of the artifact, so
+        # touching them no longer changes the digest or reconciles the nodes.
+        run: |
+          mkdir "$RUNNER_TEMP/artifact"
+          cp -r clusters apps infrastructure overlays "$RUNNER_TEMP/artifact/"
       - name: Push, sign, tag main
         run: |
           short=${GITHUB_SHA::7}
           digest=$(flux push artifact "oci://$ARTIFACT:$short" \
-            --path=. \
+            --path="$RUNNER_TEMP/artifact" \
             --source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --revision="main@sha1:$GITHUB_SHA" \
             --output=json | jq -r .digest)
