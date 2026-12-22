@@ -6,6 +6,7 @@
 #   ./run.sh up            fetch + build + boot the node and print stage timings
 #   ./run.sh status        VM, nodes, Flux sources/kustomizations, key workloads
 #   ./run.sh mem           guest + host memory numbers
+#   ./run.sh events        when each Flux object became Ready (s after guest boot)
 #   ./run.sh ssh [cmd...]  ssh to the node as core
 #   ./run.sh down          power the node off, stop the cache server
 #   ./run.sh clean [all]   down, delete the VM disk/state (all: and the cache)
@@ -239,7 +240,7 @@ pid_alive() { [[ -f $1 ]] && kill -0 "$(cat "$1")" 2>/dev/null; }
 vm_alive() { pid_alive "$vm/qemu.pid"; }
 sshc() {
   ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
-    -o BatchMode=yes -o ConnectTimeout=3 -p "$p_ssh" core@127.0.0.1 "$@"
+    -o BatchMode=yes -o ConnectTimeout=3 -o ForwardX11=no -o ForwardAgent=no -p "$p_ssh" core@127.0.0.1 "$@"
 }
 k() { sshc sudo /usr/local/bin/k3s kubectl "$@"; }
 now() { date +%s.%N; }
@@ -315,6 +316,23 @@ PROBE
   done
 }
 
+# When each Flux object became Ready, in seconds after the guest kernel started
+# (qemu starts ~2 s before that): explains where the time between the stages goes.
+events() {
+  vm_alive || die "vm not running"
+  local now_up objs
+  now_up=$(sshc 'echo $(date +%s) $(cut -d" " -f1 /proc/uptime)')
+  objs=$(k get ocirepository,kustomization,helmrelease -A -o json)
+  jq -r --arg nu "$now_up" '
+    ($nu | split(" ") | map(tonumber)) as [$now, $up]
+    | ($now - $up) as $boot
+    | .items[]
+    | [(.kind + "/" + .metadata.name),
+       (([.status.conditions[]? | select(.type=="Ready" and .status=="True") | .lastTransitionTime][0]
+         // "-") | if . == "-" then "not ready" else ((fromdateiso8601 - $boot) | floor | tostring + " s") end)]
+    | @tsv' <<<"$objs" | sort -t$'\t' -k2 -n
+}
+
 kubeconfig() {
   sshc sudo cat /etc/rancher/k3s/k3s.yaml | sed "s|https://127.0.0.1:6443|https://127.0.0.1:$p_api|" >"$vm/kubeconfig"
   chmod 600 "$vm/kubeconfig"
@@ -372,6 +390,7 @@ case $cmd in
   up) up ;;
   status) status ;;
   mem) memory ;;
+  events) events ;;
   ssh) sshc "$@" ;;
   kubeconfig) kubeconfig ;;
   down) down ;;
