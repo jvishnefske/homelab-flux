@@ -248,8 +248,12 @@ now() { date +%s.%N; }
 start_cache_server() {
   pid_alive "$vm/cache.pid" && return
   [[ -d $cache/serve/images ]] || die "cache is empty: run ./run.sh fetch"
-  (cd / && nohup python3 -I -m http.server "$p_cache" --bind 127.0.0.1 --directory "$cache/serve" \
-    >"$vm/cache-server.log" 2>&1 & echo $! >"$vm/cache.pid")
+  # cd away from the cache first: python -I must not import from the served tree.
+  cd /
+  nohup python3 -I -m http.server "$p_cache" --bind 127.0.0.1 --directory "$cache/serve" \
+    >"$vm/cache-server.log" 2>&1 &
+  echo $! >"$vm/cache.pid"
+  cd - >/dev/null
   sleep 1
   pid_alive "$vm/cache.pid" || die "cache server did not start (port $p_cache busy?)"
 }
@@ -321,7 +325,7 @@ PROBE
 events() {
   vm_alive || die "vm not running"
   local now_up objs
-  now_up=$(sshc 'echo $(date +%s) $(cut -d" " -f1 /proc/uptime)')
+  now_up=$(sshc "echo \$(date +%s) \$(cut -d' ' -f1 /proc/uptime)")
   objs=$(k get ocirepository,kustomization,helmrelease -A -o json)
   jq -r --arg nu "$now_up" '
     ($nu | split(" ") | map(tonumber)) as [$now, $up]
@@ -366,7 +370,7 @@ down() {
     pid=$(cat "$vm/qemu.pid")
     sshc sudo systemctl poweroff 2>/dev/null || true
     local waited=0
-    while kill -0 "$pid" 2>/dev/null && (( waited++ < 60 )); do sleep 1; done
+    while kill -0 "$pid" 2>/dev/null && (( waited++ < 120 )); do sleep 1; done
     if kill -0 "$pid" 2>/dev/null; then log "guest did not power off, killing qemu $pid"; kill "$pid"; fi
   fi
   if pid_alive "$vm/cache.pid"; then kill "$(cat "$vm/cache.pid")"; fi

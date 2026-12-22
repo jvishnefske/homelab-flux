@@ -80,6 +80,16 @@ storage:
           done < /run/cache-images.sums
           exit 0
 
+    # Container PID 1s that ignore SIGTERM make systemd wait out the default 90 s
+    # per container scope at shutdown (measured: poweroff > 60 s). 15 s turns a
+    # Zincati reboot of this one node into ~25 s instead of ~2 min.
+    - path: /etc/systemd/system.conf.d/10-stop-timeout.conf
+      mode: 0644
+      contents:
+        inline: |
+          [Manager]
+          DefaultTimeoutStopSec=15s
+
     # Zincati would reboot a one-node cluster whenever a new release lands.
     # Allow it one weekly window instead (a reboot is a few minutes of outage).
     - path: /etc/zincati/config.d/51-edge-window.toml
