@@ -13,6 +13,11 @@
   flux-subst.py objects
       Read a multi-document YAML stream, print \"Kind/name\" per object.
 
+  flux-subst.py neverpull
+      Read a multi-document YAML stream, print every distinct image of a
+      container or initContainer with imagePullPolicy: Never ("image" per
+      line). Those images exist only if the node preloaded them.
+
   flux-subst.py subst VARS_FILE < built.yaml > substituted.yaml
       Flux postBuild substitution, object by object. ${VAR} is replaced from
       VARS_FILE (KEY=value lines), ${VAR:=default} and ${VAR:-default} fall
@@ -133,9 +138,33 @@ def objects(_=None):
             print(f"{doc['kind']}/{doc['metadata']['name']}")
 
 
+def containers(node):
+    """Every container/initContainer mapping anywhere under node."""
+    if isinstance(node, dict):
+        for key in ("containers", "initContainers"):
+            for c in node.get(key) or []:
+                if isinstance(c, dict):
+                    yield c
+        for v in node.values():
+            yield from containers(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from containers(v)
+
+
+def neverpull(_=None):
+    images = set()
+    for doc in yaml.safe_load_all(sys.stdin):
+        for c in containers(doc):
+            if c.get("imagePullPolicy") == "Never":
+                images.add(c["image"])
+    for image in sorted(images):
+        print(image)
+
+
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["objects"] and len(sys.argv) == 2:
-        objects()
+    if sys.argv[1:2] in (["objects"], ["neverpull"]) and len(sys.argv) == 2:
+        {"objects": objects, "neverpull": neverpull}[sys.argv[1]]()
         sys.exit(0)
     if len(sys.argv) != 3 or sys.argv[1] not in ("kustomizations", "generate", "subst"):
         sys.exit(__doc__)

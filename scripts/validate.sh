@@ -56,6 +56,22 @@ while IFS=$'\t' read -r name path sub; do
     if ! diff -u "$work/edge-apps.allowed" "$work/edge-apps.objects"; then
       echo "   the edge apps differ from overlays/edge/allowed-objects.txt"; status=1
     fi
+    # imagePullPolicy: Never means the node must already hold the image:
+    # nothing here pulls it. Name them every run; fail on one that
+    # overlays/edge/preloaded-images.txt (names, not tags: deploy-site.sh
+    # bumps those) has not acknowledged, i.e. that the NixOS config may not
+    # preload on the edge node. Contract: README.md, "Images".
+    echo "   images the edge apps need preloaded on the node (imagePullPolicy: Never):"
+    $subst neverpull < "$out" | sort > "$work/edge-never.images"
+    sed 's/^/     /' "$work/edge-never.images"
+    sed 's/:[^:/]*$//' "$work/edge-never.images" | sort -u > "$work/edge-never.names"
+    grep -v '^#' "$repo/overlays/edge/preloaded-images.txt" | sort -u > "$work/edge-never.allowed"
+    if ! diff -u "$work/edge-never.allowed" "$work/edge-never.names"; then
+      echo "   the Never-pull images differ from overlays/edge/preloaded-images.txt;"
+      echo "   the NixOS config must preload each one (README.md, \"Images\")"; status=1
+    else
+      echo "   all acknowledged by overlays/edge/preloaded-images.txt (NixOS services.k3s.images must carry them)"
+    fi
   fi
 done < <($subst kustomizations "$repo/clusters/$cluster")
 done

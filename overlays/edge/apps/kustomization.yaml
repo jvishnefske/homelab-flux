@@ -6,6 +6,9 @@
 # objects against overlays/edge/allowed-objects.txt: an app added to
 # apps/vishnefske fails validate until it is deleted here (or allowed there),
 # instead of landing on a 1.8 GB node.
+#
+# site and aluda run imagePullPolicy: Never on Nix-built, unpublished images:
+# README.md here says what a non-NixOS node must preload.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
