@@ -1,0 +1,5 @@
+# Images (name, no tag) the edge apps run with imagePullPolicy: Never, so the
+# edge node's NixOS config (services.k3s.images) must preload them. Checked by
+# scripts/validate.sh; see README.md, "Images". Tags are bumped by deploy-site.sh.
+vishnefske/site
+localhost/aluda/aluda-app
