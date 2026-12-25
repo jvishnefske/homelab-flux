@@ -46,3 +46,12 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/resources
         value: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 320Mi } }
+  # A Kustomization whose dependsOn is not Ready yet is requeued after this
+  # interval (default 30s; spec.retryInterval does not apply to it). One node,
+  # a handful of Kustomizations: polling every 5s is cheap and trims the idle
+  # wait between infra-controllers -> infra-configs -> apps on first boot.
+  - target: { kind: Deployment, name: kustomize-controller }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --requeue-dependency=5s

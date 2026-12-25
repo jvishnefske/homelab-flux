@@ -23,7 +23,7 @@ spec:
   dependsOn:
     - name: infra-controllers
   interval: 1h
-  retryInterval: 1m
+  retryInterval: 10s
   timeout: 5m
   sourceRef:
     kind: OCIRepository
