@@ -104,8 +104,8 @@ carries the owner's header.
 
 **guacd** is reachable only from the pond pod (NetworkPolicy `pond-guacd`, on
 :4822). Its only way out is DNS and TCP 5900–5999 on private addresses
-outside the pod and service networks. It can't be pointed at the internet,
-Keycloak or the k3s API, and the sync rejects any protocol but VNC. k3s
+outside the pod and service networks (and TCP 3389 for RDP). It can't be pointed at the internet,
+Keycloak or the k3s API, and the sync rejects any protocol but VNC and RDP. k3s
 enforces NetworkPolicy with its embedded kube-router controller, because the
 NixOS k3s flags don't pass `--disable-network-policy`. Both pods are pinned
 to the **Wyse**, so VNC reaches the desktops from the Wyse's LAN address (pod
@@ -248,7 +248,9 @@ default `~/backup/vishnefske-server/k8s-secrets`) and `~/.kube/homelab.yaml`.
 ```
 
 - `name` and `hostname` are required. `port` defaults to 5900. The only
-  allowed `protocol` is `vnc`, which is the default.
+  allowed `protocol`s are `vnc` (the default; port 5900) and `rdp` (port 3389; `username` and
+  `password` are passed on). RDP connections default to `security: any`, `ignore-cert: true` (GNOME's server
+  certificate is self-signed), no wallpaper and `resize-method: display-update`; override them in `parameters`.
 - `parameters` are Guacamole's
   [VNC parameters](https://guacamole.apache.org/doc/gug/configuring-guacamole.html#vnc).
   They override the safe defaults. For example, `"disable-paste": "false"`
@@ -263,6 +265,34 @@ default `~/backup/vishnefske-server/k8s-secrets`) and `~/.kube/homelab.yaml`.
   `pond-connections`, and Guacamole's database
   (`guacamole_connection_parameter`, in plain text, as Guacamole stores them).
   They are never in git.
+
+## Desktops: RDP remote login (GNOME Remote Desktop, system mode)
+
+A second way in, for a Wayland desktop that has no VNC server (rainier): GNOME Remote Desktop's **remote login**
+runs a headless session of its own on 3389, with the display manager's login behind it. It is not the
+physical screen. It needs root on the desktop, and a credential only for this service:
+
+```nix
+# NixOS: the system service (the module ships gnome-remote-desktop and its unit)
+services.gnome.gnome-remote-desktop.enable = true;
+# Only the Wyse (where guacd runs) may reach RDP:
+networking.firewall.extraCommands = ''
+  iptables -A nixos-fw -p tcp -s WYSE_LAN_IP --dport 3389 -j nixos-fw-accept
+'';
+```
+
+then, as root, once (the commands prompt for the password; nothing goes on a command line):
+
+```sh
+grdctl --system rdp set-tls-cert /var/lib/gnome-remote-desktop/rdp-tls.crt   # generate with openssl, root-only
+grdctl --system rdp set-tls-key  /var/lib/gnome-remote-desktop/rdp-tls.key
+grdctl --system rdp set-credentials          # prompts for user and password
+grdctl --system rdp enable
+```
+
+Put the same user and password in `pond-connections.json` (`"protocol": "rdp"`). Like the VNC password it sits in
+that file, in Guacamole's database and in the Secret, and only protects the LAN hop; the passkey login in front is
+unchanged. Not tested against a live desktop yet: check `nc -vz <desktop> 3389` from the Wyse first.
 
 ## Desktops: VNC on the LAN only
 
@@ -456,6 +486,7 @@ kubectl -n vishnefske run np-check --rm -i --restart=Never --image=busybox:1.37 
 | The app says the session expired / requests answer 401 | oauth2-proxy's session ended (Keycloak SSO idle or 12 h). Reload the page and sign in again. |
 | No connections on the home screen | Secret `pond-connections` missing, or the Job not rerun: run the playbook, then `just pond-db`. |
 | "Connection error" / "The remote desktop server is not reachable" | VNC isn't listening or the firewall drops it. From the Wyse: `nc -vz <desktop> 5900`. From guacd: `kubectl -n vishnefske exec deploy/pond-guacd -- nc -zv -w 3 <desktop> 5900`. A port above 5999 is blocked by the NetworkPolicy. |
+| RDP: black screen or a login screen | Remote login is a separate session: sign in at its greeter. `grdctl --system status` shows whether it is enabled. |
 | "Authentication failed" from the desktop | Wrong VNC password in the file (8 characters at most), or the server wants another auth (GNOME: `grdctl vnc set-auth-method password`). |
 | Black or grey screen | Nobody is logged in to the desktop (both options share the logged-in X11 session), or the session runs Wayland, which x11vnc can't capture: choose "GNOME on Xorg" at login. |
 | `pond-db` fails "the schema is for Guacamole X, the image is Y" | The image was bumped: see [Upgrading](#upgrading). |
