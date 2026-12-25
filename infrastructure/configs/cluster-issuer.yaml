@@ -4,7 +4,8 @@ metadata:
   name: letsencrypt
 spec:
   acme:
-    server: https://acme-v02.api.letsencrypt.org/directory
+    # LETSENCRYPT_SERVER is optional (README, "cluster-vars"); unset = production.
+    server: ${LETSENCRYPT_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
     email: ${LETSENCRYPT_EMAIL}
     privateKeySecretRef:
       name: letsencrypt-account
