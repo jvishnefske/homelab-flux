@@ -319,7 +319,7 @@ spec:
   ports: [{ name: http, port: 80, targetPort: http }]
 ---
 # guacd speaks to whoever connects, so: Guacamole only. Its way out is to VNC
-# ports on private addresses (not the pod/service networks) and DNS, so it
+# and RDP ports on private addresses (not the pod/service networks) and DNS, so it
 # can't be turned on anything else -- the internet, Keycloak, the k3s API.
 # k3s enforces NetworkPolicy (its embedded kube-router policy controller; the
 # NixOS k3s flags don't pass --disable-network-policy). Kubelet probes come
@@ -342,7 +342,10 @@ spec:
         - ipBlock: { cidr: 172.16.0.0/12 }
         - ipBlock: { cidr: 192.168.0.0/16 }
       # VNC displays :0 to :99.
-      ports: [{ port: 5900, endPort: 5999, protocol: TCP }]
+      ports:
+        - { port: 5900, endPort: 5999, protocol: TCP }
+        # RDP (GNOME Remote Desktop, xrdp).
+        - { port: 3389, protocol: TCP }
     - to:
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: kube-system }

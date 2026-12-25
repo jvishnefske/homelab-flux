@@ -12,6 +12,13 @@
       "port": 5901,
       "password": "the VNC password of lab",
       "parameters": { "read-only": "true", "disable-paste": "false" }
+    },
+    {
+      "name": "rainier (RDP remote login)",
+      "protocol": "rdp",
+      "hostname": "192.0.2.12",
+      "username": "the RDP user",
+      "password": "the RDP password"
     }
   ]
 }
