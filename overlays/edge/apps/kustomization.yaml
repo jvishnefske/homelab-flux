@@ -7,8 +7,9 @@
 # apps/vishnefske fails validate until it is deleted here (or allowed there),
 # instead of landing on a 1.8 GB node.
 #
-# site and aluda run imagePullPolicy: Never on Nix-built, unpublished images:
-# README.md here says what a non-NixOS node must preload.
+# site still runs imagePullPolicy: Never on a Nix-built, unpublished image
+# (README.md here says what a non-NixOS node must preload); aluda is patched
+# below to pull its published GHCR image.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -58,3 +59,10 @@ patches:
     patch: |-
       - { op: replace, path: /spec/replicas, value: 1 }
       - { op: remove, path: /spec/template/spec/affinity }
+  # aluda: pull the published GHCR image (public, linux/amd64, cosign-signed by
+  # publish-image.yml on aludaModelBasedDevelopment main) instead of requiring
+  # a NixOS-preloaded localhost/aluda/aluda-app image on edge nodes.
+  - target: { kind: Deployment, name: aluda }
+    patch: |-
+      - { op: replace, path: /spec/template/spec/containers/0/image, value: "ghcr.io/jvishnefske/aluda-app:f02e3b3@sha256:e023d9075d7ce47e853e5017474655503ae6b16318b5ed6ffa3ad71416dd522c" }
+      - { op: replace, path: /spec/template/spec/containers/0/imagePullPolicy, value: IfNotPresent }
