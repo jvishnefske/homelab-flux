@@ -63,14 +63,20 @@ while IFS=$'\t' read -r name path sub; do
     # preload on the edge node. Contract: README.md, "Images".
     echo "   images the edge apps need preloaded on the node (imagePullPolicy: Never):"
     $subst neverpull < "$out" | sort > "$work/edge-never.images"
-    sed 's/^/     /' "$work/edge-never.images"
+    if [[ -s "$work/edge-never.images" ]]; then
+      sed 's/^/     /' "$work/edge-never.images"
+    else
+      echo "     (none)"
+    fi
     sed 's/:[^:/]*$//' "$work/edge-never.images" | sort -u > "$work/edge-never.names"
-    grep -v '^#' "$repo/overlays/edge/preloaded-images.txt" | sort -u > "$work/edge-never.allowed"
+    { grep -vE '^(#|[[:space:]]*$)' "$repo/overlays/edge/preloaded-images.txt" || true; } | sort -u > "$work/edge-never.allowed"
     if ! diff -u "$work/edge-never.allowed" "$work/edge-never.names"; then
       echo "   the Never-pull images differ from overlays/edge/preloaded-images.txt;"
       echo "   the NixOS config must preload each one (README.md, \"Images\")"; status=1
-    else
+    elif [[ -s "$work/edge-never.names" ]]; then
       echo "   all acknowledged by overlays/edge/preloaded-images.txt (NixOS services.k3s.images must carry them)"
+    else
+      echo "   none required (all edge app images pull from a registry)"
     fi
   fi
 done < <($subst kustomizations "$repo/clusters/$cluster")

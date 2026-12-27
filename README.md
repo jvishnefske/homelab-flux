@@ -211,14 +211,14 @@ the same way in their own repos, carry those repos' revisions and reach the
 nodes by the same route. A node that is not a NixOS slot image has to import
 them by hand: [overlays/edge/apps/README.md](overlays/edge/apps/README.md).
 
-The edge overlay (`overlays/edge/apps`) patches `aluda` to pull its public,
-digest-pinned GHCR image (`ghcr.io/jvishnefske/aluda-app`,
-`imagePullPolicy: IfNotPresent`), leaving only `vishnefske/site` preloaded on
-edge nodes. `scripts/validate.sh` prints every `imagePullPolicy: Never` image
-the edge overlay builds and fails if one is not named in
-`overlays/edge/preloaded-images.txt` (names without tags, like
-`allowed-objects.txt`). Adding to that file is the acknowledgement that the
-NixOS config preloads the image on the edge node.
+The edge overlay (`overlays/edge/apps`) patches both `site`
+(`ghcr.io/jvishnefske/vishnefske-site`) and `aluda`
+(`ghcr.io/jvishnefske/aluda-app`) to pull their public, digest-pinned,
+cosign-signed GHCR images (`imagePullPolicy: IfNotPresent`), so an edge node
+needs no Nix-preloaded images to run them. `scripts/validate.sh` still checks
+every `imagePullPolicy: Never` image the edge overlay builds against
+`overlays/edge/preloaded-images.txt` (currently empty), failing if a new
+unacknowledged `Never`-pull image is introduced.
 
 Upstream images are pinned by tag (some also by digest) and pulled on first
 use (`imagePullPolicy: IfNotPresent`): Prometheus and Grafana from Docker Hub;
