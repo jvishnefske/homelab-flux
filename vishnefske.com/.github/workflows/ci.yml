@@ -1,0 +1,182 @@
+# The merge gates: Tests, Coverage, Format and Lint.
+#
+# Every tool version is pinned exactly and every action is pinned by commit,
+# so a new upstream release cannot turn a green branch red (or hide a
+# regression). The Node pin tracks nix/images.nix, which ships
+# nodejs-slim_22 in both Node images: CI runs what production runs.
+#
+# The services have no npm dependencies. node_modules here is the linter and
+# the formatter only, which is why Tests and Coverage never run `npm ci`.
+#
+# Coverage floors are the measured values rounded down. They only go up:
+# raise a floor when the number above it moves, never lower one to get green.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # nix/images.nix: pkgs.nodejs-slim_22 in the pomodoro and admin images.
+  NODE_VERSION: "22.23.5"
+  PYTHON_VERSION: "3.13"
+  # The same pins the shared autofix workflow uses
+  # (jvishnefske/.github@v1), so the gate and the autofixer agree.
+  RUFF_VERSION: "0.17.6"
+  COVERAGE_VERSION: "7.14.1"
+  SHELLCHECK_VERSION: "0.11.0"
+  SHELLCHECK_SHA256: "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
+  ACTIONLINT_VERSION: "1.7.12"
+  ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # `node --test admin/app/` fails on Node 24: the runner resolves a
+      # directory argument as a module. Name the test files.
+      - name: admin console (node:test)
+        run: node --test admin/app/*.test.js
+
+      - name: pomodoro (node:test)
+        run: node --test pomodoro/app/*.test.js
+
+      # Stdlib and the openssl CLI only; -I so the repo's cwd cannot shadow
+      # a stdlib module, which is how the signer itself runs.
+      - name: edge-ca signer (unittest)
+        run: python3 -I -m unittest -v
+        working-directory: admin/signer
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # The floor is on the code under test, so the test files themselves are
+      # excluded from the report. admin/app/server.js measured 95.50%.
+      - name: admin console lines >= 95%
+        run: |
+          node --test --experimental-test-coverage \
+            --test-coverage-exclude='**/*.test.js' \
+            --test-coverage-lines=95 \
+            admin/app/*.test.js
+
+      # pomodoro/app/server.js measured 90.00%.
+      - name: pomodoro lines >= 90%
+        run: |
+          node --test --experimental-test-coverage \
+            --test-coverage-exclude='**/*.test.js' \
+            --test-coverage-lines=90 \
+            pomodoro/app/*.test.js
+
+      - name: Install coverage.py
+        run: pip install --disable-pip-version-check "coverage==${COVERAGE_VERSION}"
+
+      # edge-ca-signer.py measured 84.82%. edge-ca-issue-device is /bin/sh,
+      # so it is shellchecked rather than measured; the signer's tests drive
+      # it as a subprocess either way.
+      - name: edge-ca signer lines >= 84%
+        run: |
+          coverage run --source=. --omit='test_*.py' -m unittest
+          coverage report -m --precision=2 --fail-under=84
+        working-directory: admin/signer
+
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install the formatters
+        run: |
+          npm ci
+          pip install --disable-pip-version-check "ruff==${RUFF_VERSION}"
+
+      # JS, JSON and YAML; .prettierignore holds the scope so that this and
+      # `prettier --write .` in autofmt.yml cover the same files.
+      - name: prettier --check
+        run: npx prettier --check .
+
+      - name: ruff format --check
+        run: ruff format --check --diff .
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install the linters
+        run: |
+          npm ci
+          pip install --disable-pip-version-check "ruff==${RUFF_VERSION}"
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/sc.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA256}  $RUNNER_TEMP/sc.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/sc.tar.xz" -C "$RUNNER_TEMP" --strip-components=1 \
+            "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          mv "$RUNNER_TEMP/shellcheck" "$RUNNER_TEMP/bin/"
+          curl -fsSL -o "$RUNNER_TEMP/al.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/al.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/al.tar.gz" -C "$RUNNER_TEMP/bin" actionlint
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+
+      # Flat config, the recommended set, warnings are errors.
+      - name: eslint
+        run: npx eslint . --max-warnings=0
+
+      - name: ruff check
+        run: ruff check .
+
+      - name: shellcheck
+        run: |
+          shellcheck services/*.sh admin/signer/edge-ca-issue-device
+          # The nix/ entrypoints have no shebang: writeShellApplication puts
+          # them under bash, so name the dialect.
+          shellcheck --shell=bash nix/*.sh
+
+      - name: actionlint
+        run: actionlint -color

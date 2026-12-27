@@ -1,0 +1,30 @@
+# Publish the Nix-built service images to
+# ghcr.io/jvishnefske/vishnefske-<name>:<short rev>, signed keyless with cosign.
+# This repo is private on the free plan, so Actions do not run here: use
+# scripts/publish-image.sh by hand (scripts/PUBLISH.md).
+name: publish-images
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [site, pomodoro, admin, postgres, keycloak, gitea, gerrit, nats]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: DeterminateSystems/nix-installer-action@main
+      - name: build, push, sign
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ matrix.image }}
+        run: scripts/publish-image.sh "${IMAGE}-image" "ghcr.io/jvishnefske/vishnefske-${IMAGE}" latest
