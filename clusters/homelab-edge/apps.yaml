@@ -7,7 +7,7 @@ spec:
   dependsOn:
     - name: infra-configs
   interval: 10m
-  retryInterval: 1m
+  retryInterval: 10s
   timeout: 10m
   sourceRef:
     kind: OCIRepository
