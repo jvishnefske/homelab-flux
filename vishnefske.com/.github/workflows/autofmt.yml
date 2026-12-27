@@ -1,0 +1,34 @@
+# Formatting problems shouldn't cost a round trip: this amends the pull
+# request's head commit with the formatters' output and re-dispatches ci.yml
+# so the gates re-run on the fixed commit.
+#
+# prettier's scope is .prettierignore (JS, JSON and YAML); ruff's is the
+# edge-ca signer's Python. Both are the same tools at the same versions the
+# Format gate in ci.yml checks with, so the two can never disagree.
+#
+# Pinned to the v1 tag, not @main: this workflow rewrites branches.
+#
+# Written in block style rather than the flow style of the shared repo's
+# README example, because prettier's YAML parser cannot read a `${{ }}`
+# expression inside a flow mapping -- and prettier gates this file.
+name: Autofmt
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+  actions: write
+  pull-requests: read
+
+concurrency:
+  group: autofmt-${{ github.head_ref }}
+  cancel-in-progress: true
+
+jobs:
+  autofmt:
+    uses: jvishnefske/.github/.github/workflows/autofix.yml@v1
+    with:
+      formatters: prettier ruff
+      ci-workflows: ci.yml

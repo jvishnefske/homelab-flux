@@ -1,0 +1,19 @@
+# Prettier's scope here is JS, JSON and YAML. Everything it would otherwise
+# pick up is listed below, so that `prettier --check .` (the Format gate) and
+# `prettier --write .` (what the shared autofix workflow runs) cover exactly
+# the same files. Narrowing the gate instead of this file would let autofix
+# reshape prose nobody asked it to touch.
+
+# Built artefacts of the demo pages: minified bundles, their source maps and
+# the hashed CSS. Reformatting them would invalidate the maps.
+www/
+
+node_modules/
+
+# npm owns this file's layout and rewrites it on every install.
+package-lock.json
+
+# Prose and the hand-written pages: not prettier's to reshape.
+*.md
+*.html
+*.css
