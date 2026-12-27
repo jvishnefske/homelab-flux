@@ -1,0 +1,10 @@
+# Coverage of the repository's Python (.github/workflows/sonar.yml, job "coverage").
+[run]
+source =
+    scripts
+    apps/vishnefske/fbot-stream
+omit =
+    scripts/tests/*
+    apps/vishnefske/fbot-stream/test_*.py
+# Repo-relative paths in coverage.xml, so SonarCloud can match them to files.
+relative_files = True
