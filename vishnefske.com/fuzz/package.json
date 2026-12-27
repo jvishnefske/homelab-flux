@@ -1,0 +1,12 @@
+{
+  "name": "vishnefske.com-fuzz",
+  "private": true,
+  "description": "Fuzzing tools only (Jazzer.js for the admin console's parsers; the Python targets use atheris from requirements.txt). Kept apart from the root package so the Format and Lint gates do not install a fuzzer.",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@jazzer.js/core": "4.0.0"
+  }
+}

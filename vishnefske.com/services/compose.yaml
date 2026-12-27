@@ -1,0 +1,180 @@
+# --- Volumes for Data Persistence ---
+volumes:
+  jenkins_data:
+  gerrit_data:
+  gitea_data:
+  nextcloud_data:
+  keycloak_data:
+  postgres_data: # Single volume for the unified database
+
+# --- Services Definitions ---
+services:
+  # 1. Unified Database (PostgreSQL)
+  postgres_db:
+    profiles: ["services"]
+    image: docker.io/library/postgres:15-alpine
+    container_name: postgres_db
+    restart: unless-stopped
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
+    environment:
+      POSTGRES_USER: ${POSTGRES_ROOT_USER:-root}
+      POSTGRES_PASSWORD: ${POSTGRES_ROOT_PASSWORD:-rootpassword}
+      # This is the default database that gets created (can be ignored by apps)
+      POSTGRES_DB: defaultdb
+      # Pass database credentials to init script
+      KEYCLOAK_DB_NAME: ${KEYCLOAK_DB_NAME:-keycloak}
+      KEYCLOAK_DB_USER: ${KEYCLOAK_DB_USER:-keycloakuser}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-kcpass}
+      GITEA_DB_NAME: ${GITEA_DB_NAME:-gitea}
+      GITEA_DB_USER: ${GITEA_DB_USER:-gituser}
+      GITEA_DB_PASSWORD: ${GITEA_DB_PASSWORD:-giteapass}
+      GERRIT_DB_NAME: ${GERRIT_DB_NAME:-gerritdb}
+      GERRIT_DB_USER: ${GERRIT_DB_USER:-gerrituser}
+      GERRIT_DB_PASSWORD: ${GERRIT_DB_PASSWORD:-gerritpass}
+      NEXTCLOUD_DB_NAME: ${NEXTCLOUD_DB_NAME:-nextcloud}
+      NEXTCLOUD_DB_USER: ${NEXTCLOUD_DB_USER:-ncuser}
+      NEXTCLOUD_DB_PASSWORD: ${NEXTCLOUD_DB_PASSWORD:-ncpass}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ROOT_USER:-root} -d defaultdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - web
+
+  # 2. Keycloak (Uses unified DB)
+  keycloak:
+    profiles: ["services"]
+    image: quay.io/keycloak/keycloak:23.0
+    container_name: keycloak
+    restart: unless-stopped
+    ports:
+      - "9090:8080" # Temporary direct access while fixing Traefik routing
+    volumes:
+      # Optional volume for realm imports
+      - ./keycloak/imports:/opt/keycloak/data/import/:z
+    environment:
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN_USER:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-kcadmin}
+      KC_DB_URL: jdbc:postgresql://postgres_db:5432/${KEYCLOAK_DB_NAME:-keycloak}
+      KC_DB_USERNAME: ${KEYCLOAK_DB_USER:-keycloakuser}
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-kcpass}
+      # Set up the database if it doesn't exist
+      KC_DB: postgres
+      KC_HTTP_PORT: 8080 # Keycloak's default HTTP port
+      KC_HOSTNAME: auth.${HOSTNAME}
+      KC_HOSTNAME_STRICT: "false"
+      KC_PROXY: edge # Keycloak is behind Traefik reverse proxy
+      KC_HTTP_ENABLED: "true"
+      # SMTP Configuration (for email notifications)
+      SMTP_HOST: ${SMTP_HOST}
+      SMTP_PORT: ${SMTP_PORT}
+      SMTP_FROM: ${SMTP_FROM}
+      SMTP_USER: ${SMTP_USER}
+      SMTP_PASSWORD: ${SMTP_PASSWORD}
+      # Azure Entra ID Configuration (for identity provider)
+      AZURE_TENANT_ID: ${AZURE_TENANT_ID}
+      AZURE_CLIENT_ID: ${AZURE_CLIENT_ID}
+      AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET}
+    command:
+      - start-dev
+    depends_on:
+      postgres_db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "exec 3<>/dev/tcp/localhost/8080 && echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && cat <&3 | grep -q '200 OK'",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - web
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.keycloak.rule=Host(`auth.${HOSTNAME}`)"
+      - "traefik.http.routers.keycloak.entrypoints=websecure"
+      - "traefik.http.routers.keycloak.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.keycloak.service=keycloak"
+      - "traefik.http.services.keycloak.loadbalancer.server.port=8080" # Keycloak's web port
+
+  # 3. Gitea (Uses unified DB)
+  gitea:
+    profiles: ["services"]
+    image: docker.io/gitea/gitea:latest
+    container_name: gitea
+    restart: unless-stopped
+    volumes:
+      - gitea_data:/data
+    environment:
+      DB_TYPE: postgres
+      DB_HOST: postgres_db:5432
+      DB_NAME: ${GITEA_DB_NAME:-gitea}
+      DB_USER: ${GITEA_DB_USER:-gituser}
+      DB_PASSWD: ${GITEA_DB_PASSWORD:-giteapass}
+      GITEA__SERVER__ROOT_URL: https://git2.${HOSTNAME}/
+    depends_on:
+      postgres_db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/api/healthz || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - web
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.gitea.rule=Host(`git2.${HOSTNAME}`)"
+      - "traefik.http.routers.gitea.entrypoints=websecure"
+      - "traefik.http.routers.gitea.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.gitea.service=gitea"
+      - "traefik.http.services.gitea.loadbalancer.server.port=3000"
+
+  # 4. Gerrit (Uses unified DB)
+  gerrit:
+    profiles: ["services"]
+    image: docker.io/gerritcodereview/gerrit:3.10.8
+    container_name: gerrit
+    restart: unless-stopped
+    volumes:
+      - gerrit_data:/var/gerrit/review
+    environment:
+      DB_TYPE: postgres
+      DB_DATABASE: ${GERRIT_DB_NAME:-gerritdb}
+      DB_HOSTNAME: postgres_db
+      DB_PORT: 5432
+      DB_USERNAME: ${GERRIT_DB_USER:-gerrituser}
+      DB_PASSWORD: ${GERRIT_DB_PASSWORD:-gerritpass}
+      CANONICAL_WEB_URL: https://git.${HOSTNAME}
+      GERRIT_INIT_ARGS: "--install-all-plugins --httpd.listenUrl=http://*:9090/"
+    depends_on:
+      postgres_db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
+    networks:
+      - web
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.gerrit.rule=Host(`git.${HOSTNAME}`)"
+      - "traefik.http.routers.gerrit.entrypoints=websecure"
+      - "traefik.http.routers.gerrit.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.gerrit.service=gerrit"
+      - "traefik.http.services.gerrit.loadbalancer.server.port=8080"
+# --- Networks Definition ---
+networks:
+  web:
+    external: true
+    name: web

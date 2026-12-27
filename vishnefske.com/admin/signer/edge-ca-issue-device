@@ -1,0 +1,94 @@
+#!/bin/sh
+# edge-ca-issue-device <identity> <csr path>
+#
+# The one thing the signer may run as root: `edge-ca issue <identity> <csr>`,
+# the device form (OU=device, NATS subjects edge.<id>.> / cmd.<id>.>). No
+# --backend, no --ou, no other subcommand, no key generated here (the CSR is
+# required). Prints the issued certificate on stdout; edge-ca's own messages
+# go to stderr.
+#
+# Exit codes (the signer maps any other code to "outcome unknown"):
+#   0  issued; the certificate is on stdout
+#   1  edge-ca did not issue (it refused, or failed before writing a certificate)
+#   2  refused here: bad arguments or a bad CSR; edge-ca was not run
+#   3  issued, but edge-ca failed afterwards (e.g. its broker sync); the
+#      certificate is on stdout
+#   4  outcome unknown: edge-ca timed out, or succeeded without a certificate
+#
+# Install root-owned, mode 0755, in a root-owned directory:
+#   install -o root -g root -m 0755 edge-ca-issue-device /usr/local/bin/
+# and allow only it in sudoers (see admin/README.md), or package it with Nix
+# (README). The constants below are the whole configuration; changing them
+# needs root, like the file itself.
+set -eu
+
+# Every tool this script runs (openssl, coreutils: head wc mktemp rm cat id
+# timeout, util-linux: setpriv, grep) is found only here. On NixOS, openssl is
+# not in /run/current-system/sw/bin unless it is in environment.systemPackages:
+# packaging replaces this line with store paths (lib.makeBinPath, see README).
+TOOL_PATH=/run/current-system/sw/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EDGE_CA=/run/current-system/sw/bin/edge-ca  # NixOS: environment.systemPackages
+CSR_DIR=/var/lib/edge-ca-signer/csr         # the signer's SIGNER_CSR_DIR
+BUNDLES=/persist/edge-ca/bundles            # where `edge-ca issue` writes <id>/<id>.crt
+ISSUE_TIMEOUT=240                           # seconds for edge-ca (TPM signing, kubectl, restart)
+MAX_CSR=16384
+
+PATH=$TOOL_PATH
+export PATH
+umask 077
+
+die() { echo "edge-ca-issue-device: $*" >&2; exit 2; }
+# The whole value matches the ERE (grep -x alone would accept one matching line of several).
+matches() { [ "$(printf '%s' "$1" | wc -l)" -eq 0 ] && printf '%s' "$1" | grep -Eqx -- "$2"; }
+
+[ $# -eq 2 ] || die "usage: edge-ca-issue-device <identity> <csr path in $CSR_DIR>"
+id=$1 csr=$2
+
+# Same rule as edge-ca's valid_id; it also keeps options such as --backend out.
+matches "$id" '[a-z0-9][a-z0-9-]{0,62}' || die "identity must match ^[a-z0-9][a-z0-9-]{0,62}\$"
+
+# A plain file name directly in CSR_DIR: no slashes, no dot files, no "..".
+name=${csr#"$CSR_DIR"/}
+[ "$name" != "$csr" ] || die "the CSR must be in $CSR_DIR"
+matches "$name" '[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.csr' || die "bad CSR file name"
+
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+
+# Read the CSR with the caller's own rights, so a symlink or hard link in the
+# signer's directory cannot make root read a file the signer could not.
+caller=${SUDO_UID:-$(id -u)}
+if [ "$caller" = "$(id -u)" ]; then
+  timeout 10 head -c $((MAX_CSR + 1)) -- "$csr" > "$t/req.csr" || die "cannot read the CSR"
+else
+  timeout 10 setpriv --reuid="$caller" --regid="${SUDO_GID:?}" --clear-groups \
+    head -c $((MAX_CSR + 1)) -- "$csr" > "$t/req.csr" || die "cannot read the CSR"
+fi
+size=$(wc -c < "$t/req.csr")
+if [ "$size" -eq 0 ] || [ "$size" -gt "$MAX_CSR" ]; then die "the CSR must be 1 to $MAX_CSR bytes"; fi
+# OpenSSL 3.0's `req -verify` exits 0 on a bad signature, so read its verdict instead.
+openssl req -in "$t/req.csr" -noout -verify 2>&1 | grep -q 'verify OK$' || die "not a CSR, or its signature does not verify"
+
+# edge-ca deletes the bundle itself before it signs; deleting the certificate
+# first means one found afterwards was written by this run.
+cert=$BUNDLES/$id/$id.crt
+rm -f -- "$cert"
+
+# edge-ca prints status lines and restarts the broker; keep stdout for the cert.
+# It writes the certificate before its sync step (kubectl, broker restart), so a
+# failure there still leaves an issued certificate: report it as issued (3).
+set +e
+timeout --kill-after=10 "$ISSUE_TIMEOUT" "$EDGE_CA" issue "$id" "$t/req.csr" >&2
+rc=$?
+set -e
+if [ -s "$cert" ]; then
+  cat -- "$cert"
+  [ "$rc" -eq 0 ] && exit 0
+  echo "edge-ca-issue-device: edge-ca exited $rc after writing the certificate" >&2
+  exit 3
+fi
+case $rc in
+  0) echo "edge-ca-issue-device: edge-ca succeeded but wrote no certificate" >&2; exit 4 ;;
+  124 | 137) echo "edge-ca-issue-device: edge-ca timed out after ${ISSUE_TIMEOUT} s" >&2; exit 4 ;;
+  *) exit 1 ;;
+esac

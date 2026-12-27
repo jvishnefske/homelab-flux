@@ -1,0 +1,9 @@
+{
+  "printWidth": 110,
+  "overrides": [
+    {
+      "files": ["*.js"],
+      "options": { "singleQuote": true }
+    }
+  ]
+}

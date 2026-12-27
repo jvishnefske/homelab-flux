@@ -1,0 +1,26 @@
+# Routes https://vishnefske.com/rust to the EmitRust transpiler frontend running
+# under systemd on the transpiler VM (192.168.1.203:8090). That app is off-host,
+# so it cannot be discovered by Traefik's Docker provider — this file-provider
+# config points at it explicitly.
+#
+# The /rust prefix is passed through unchanged (no stripping): the app runs with
+# EMITRUST_ROOT_PATH=/rust and does its own routing (the ASGI root_path
+# contract). Its asset/API URLs are relative, so they resolve under /rust in the
+# browser with no rewriting.
+http:
+  routers:
+    rust:
+      # Longer/more specific than the apache router's bare Host rule; the
+      # explicit priority makes it win for /rust regardless of rule length.
+      rule: "Host(`vishnefske.com`) && PathPrefix(`/rust`)"
+      priority: 100
+      entryPoints:
+        - websecure
+      service: rust
+      tls:
+        certResolver: letsencrypt
+  services:
+    rust:
+      loadBalancer:
+        servers:
+          - url: "http://192.168.1.203:8090"
