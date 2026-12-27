@@ -36,12 +36,14 @@ jobs:
       - name: Stage the Flux-consumed directories
         # Allowlist: only what a Flux Kustomization reads (clusters/ holds the
         # sync roots, overlays/ and apps/ and infrastructure/ the payloads;
-        # overlays/ references the others via ../../../). ansible/, scripts/,
+        # overlays/ references the others via ../../../; secrets/ is SOPS
+        # ciphertext, decrypted on the cluster with flux-system/sops-age,
+        # see apps/vishnefske/SECRETS.md). ansible/, scripts/,
         # docs, .github/ and anything added later stay out of the artifact, so
         # touching them no longer changes the digest or reconciles the nodes.
         run: |
           mkdir "$RUNNER_TEMP/artifact"
-          cp -r clusters apps infrastructure overlays "$RUNNER_TEMP/artifact/"
+          cp -r clusters apps infrastructure overlays secrets "$RUNNER_TEMP/artifact/"
       - name: Push, sign, tag main
         run: |
           short=${GITHUB_SHA::7}

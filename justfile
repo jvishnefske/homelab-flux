@@ -103,3 +103,23 @@ mesh-pki:
 publish-status:
     flux --kubeconfig {{kubeconfig}} get sources oci -A
     gh run list --workflow publish.yml --limit 5
+
+# Regenerate .sops.yaml from secrets/recipients.txt.
+secrets-recipients:
+    python3 scripts/secrets.py sops-config
+
+# Encrypt Ansible-managed Secrets from SECRETS_DIR into secrets/<ns>/<name>.sops.yaml
+# and update each directory's kustomization.yaml. Set SOPS_AGE_KEY_FILE so
+# unchanged Secrets are left byte-identical instead of re-encrypted.
+secrets-encrypt *args:
+    python3 scripts/secrets.py encrypt {{args}}
+
+# Check encrypted Secrets against ansible/cluster.yml, SECRETS.md, and lint rules.
+# Pass --decrypt (or set SOPS_AGE_KEY_FILE) to also decrypt and verify every file.
+secrets-check *args:
+    python3 scripts/secrets.py check {{args}}
+
+# Export cluster-generated / hand-made Secrets from the cluster and encrypt
+# them into secrets/. Set SOPS_AGE_KEY_FILE to avoid re-encrypting unchanged files.
+secrets-export-generated *args:
+    python3 scripts/secrets.py export-generated --kubeconfig {{kubeconfig}} {{args}}

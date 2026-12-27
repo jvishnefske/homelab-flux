@@ -28,16 +28,25 @@ jobs:
           # jq for scripts/cloudflare-*.sh and their offline test; pinned
           # too, rather than whatever the runner image ships.
           curl --proto =https --tlsv1.2 -fsSLo jq https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-amd64
+          # sops + age for scripts/secrets.py: its lint reads the committed
+          # ciphertext (no key needed), its tests encrypt and decrypt with
+          # throwaway age keys made in a temp dir. No real key is ever in CI.
+          curl --proto =https --tlsv1.2 -fsSLo sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
+          curl --proto =https --tlsv1.2 -fsSLo age.tgz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
           sha256sum -c <<SUMS
           cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61  kustomize.tgz
           9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  kubeconform.tgz
           8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  shellcheck.txz
           020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9fc2a0d  jq
+          e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  sops
+          63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tgz
           SUMS
           tar xzf kustomize.tgz -C "$bin" kustomize
           tar xzf kubeconform.tgz -C "$bin" kubeconform
           tar xJf shellcheck.txz --strip-components=1 -C "$bin" shellcheck-v0.11.0/shellcheck
           install -m 0755 jq "$bin/jq"
+          install -m 0755 sops "$bin/sops"
+          tar xzf age.tgz --strip-components=1 -C "$bin" age/age age/age-keygen
           echo "$bin" >> "$GITHUB_PATH"
       - run: scripts/validate.sh
 
