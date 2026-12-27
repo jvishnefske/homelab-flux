@@ -107,8 +107,9 @@ overlays/edge/           kustomize overlays ON the existing manifests:
   controllers/           cert-manager without the wyse pin, memory limits; Traefik tuning
   configs/               ClusterIssuer, CoreDNS override, TLS 1.3 (unchanged)
   apps/                  apps/vishnefske minus everything but site, aluda and /rust's Service
-                         (README.md there: the Nix-preloaded images a non-NixOS node must import)
+                         (aluda pulls from GHCR; README.md there covers preloading site off NixOS)
   allowed-objects.txt    what overlays/edge/apps may build; validate fails otherwise
+  preloaded-images.txt   images overlays/edge/apps runs with imagePullPolicy: Never; validate fails otherwise
 ```
 
 `clusters/homelab` is untouched and stays the entry point for the full cluster;
@@ -210,11 +211,14 @@ the same way in their own repos, carry those repos' revisions and reach the
 nodes by the same route. A node that is not a NixOS slot image has to import
 them by hand: [overlays/edge/apps/README.md](overlays/edge/apps/README.md).
 
-The edge overlay (`overlays/edge/apps`) is the one place that is checked:
-`scripts/validate.sh` prints every `imagePullPolicy: Never` image it builds
-and fails if one is not named in `overlays/edge/preloaded-images.txt`
-(names without tags, like `allowed-objects.txt`). Adding to that file is the
-acknowledgement that the NixOS config preloads the image on the edge node.
+The edge overlay (`overlays/edge/apps`) patches `aluda` to pull its public,
+digest-pinned GHCR image (`ghcr.io/jvishnefske/aluda-app`,
+`imagePullPolicy: IfNotPresent`), leaving only `vishnefske/site` preloaded on
+edge nodes. `scripts/validate.sh` prints every `imagePullPolicy: Never` image
+the edge overlay builds and fails if one is not named in
+`overlays/edge/preloaded-images.txt` (names without tags, like
+`allowed-objects.txt`). Adding to that file is the acknowledgement that the
+NixOS config preloads the image on the edge node.
 
 Upstream images are pinned by tag (some also by digest) and pulled on first
 use (`imagePullPolicy: IfNotPresent`): Prometheus and Grafana from Docker Hub;
