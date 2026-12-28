@@ -89,8 +89,8 @@ echo "== substitution fails on a missing variable"
 if echo 'a: ${NOT_DEFINED_ANYWHERE}' | $subst subst "$repo/scripts/ci-cluster-vars.env" >/dev/null 2>&1; then
   echo "   flux-subst.py accepted an undefined variable"; status=1
 fi
-# And every variable the edge uses is one of the three ansible/cluster.yml sets.
-for v in $(grep -rhoE '\$\{[A-Z_]+' "$repo/apps/vishnefske/site.yaml" "$repo/apps/vishnefske/aluda.yaml" "$repo/infrastructure" | sort -u | tr -d '$\{'); do
+# Required edge variables must be supplied; ${VAR:-default} is optional.
+for v in $( { grep -rhoE '\$\{[A-Z_]+\}' "$repo/apps/vishnefske/site.yaml" "$repo/apps/vishnefske/aluda.yaml" "$repo/infrastructure" || true; } | sort -u | tr -d "\${}"); do
   grep -q "^$v=" "$repo/scripts/ci-cluster-vars.env" || { echo "   edge uses \${$v}, not in ci-cluster-vars.env"; status=1; }
 done
 

@@ -23,6 +23,31 @@ Let's Encrypt e-mail and the owner's e-mail are substituted by Flux from the
 `cluster-vars` Secret (`postBuild.substituteFrom`); credentials live in
 Secrets created out of band (see [Secrets](#secrets)).
 
+### `LETSENCRYPT_SERVER` (optional cluster-vars key)
+
+The ACME directory the `letsencrypt` ClusterIssuer registers with. Not set in
+`cluster-vars` by default, so the manifest's default applies and production
+Let's Encrypt (`https://acme-v02.api.letsencrypt.org/directory`) is used;
+existing clusters need no change. Test or dev nodes set it in their
+`cluster-vars` Secret (`ansible/cluster.yml` does not manage it, so add the key
+with `kubectl -n flux-system patch secret cluster-vars --type merge -p
+'{"stringData":{"LETSENCRYPT_SERVER":"..."}}'`, or in the node's own Secret):
+
+| Use | Value |
+|---|---|
+| production (default) | `https://acme-v02.api.letsencrypt.org/directory` |
+| staging | `https://acme-staging-v02.api.letsencrypt.org/directory` |
+| offline test node | any non-resolvable URL, e.g. `https://acme.invalid/directory` |
+
+The ClusterIssuer name (`letsencrypt`) and `privateKeySecretRef`
+(`letsencrypt-account`) stay the same for every server: cert-manager registers
+the account key once per server URL, a node targets one server at a time, and
+Certificates reference the issuer by name, so renaming for staging would force
+edits to every Ingress. A node moved from production to staging should delete
+the `letsencrypt-account` Secret so it gets a fresh key. Note that
+`LETSENCRYPT_EMAIL` must still be an address the server accepts (staging
+rejects `.invalid` too).
+
 ## How changes reach the cluster
 
 ```
