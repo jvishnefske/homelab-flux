@@ -7,8 +7,9 @@
 # apps/vishnefske fails validate until it is deleted here (or allowed there),
 # instead of landing on a 1.8 GB node.
 #
-# site and aluda run imagePullPolicy: Never on Nix-built, unpublished images:
-# README.md here says what a non-NixOS node must preload.
+# Both site and aluda are patched below to pull their public, cosign-signed
+# GHCR images (imagePullPolicy: IfNotPresent), so an edge node needs no
+# Nix-preloaded images (see README.md here for details and airgap preload).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -54,7 +55,19 @@ patches:
       metadata: { name: any }
   # site: one replica on the one node; the full cluster's required
   # anti-affinity would be satisfied by one pod, but is meaningless here.
+  # Pull the published GHCR image (public, linux/amd64, cosign-signed by
+  # publish-vishnefske-images.yml on homelab-flux main) instead of requiring a
+  # NixOS-preloaded vishnefske/site image on edge nodes.
   - target: { kind: Deployment, name: site }
     patch: |-
       - { op: replace, path: /spec/replicas, value: 1 }
       - { op: remove, path: /spec/template/spec/affinity }
+      - { op: replace, path: /spec/template/spec/containers/0/image, value: "ghcr.io/jvishnefske/vishnefske-site:23de0a0@sha256:85e08923f56684a81671f84d822b47806a22e1b96f0469eb02254ec8a0a8fe54" }
+      - { op: replace, path: /spec/template/spec/containers/0/imagePullPolicy, value: IfNotPresent }
+  # aluda: pull the published GHCR image (public, linux/amd64, cosign-signed by
+  # publish-image.yml on aludaModelBasedDevelopment main) instead of requiring
+  # a NixOS-preloaded localhost/aluda/aluda-app image on edge nodes.
+  - target: { kind: Deployment, name: aluda }
+    patch: |-
+      - { op: replace, path: /spec/template/spec/containers/0/image, value: "ghcr.io/jvishnefske/aluda-app:f02e3b3@sha256:e023d9075d7ce47e853e5017474655503ae6b16318b5ed6ffa3ad71416dd522c" }
+      - { op: replace, path: /spec/template/spec/containers/0/imagePullPolicy, value: IfNotPresent }

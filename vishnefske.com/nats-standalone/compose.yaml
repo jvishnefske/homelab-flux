@@ -1,0 +1,29 @@
+---
+services:
+  nats:
+    profiles: ["nats"]
+    command:
+      - -D
+      - --config
+      - /nats-config/nats-server.conf
+    restart: no
+    image: nats
+    ports:
+      - 8000:8000
+      - 8222:8222
+      - 6222:6222
+      - 4222:4222
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.nats.rule=Host(`${DOMAIN}`)"
+      - "traefik.http.routers.nats.entrypoints=websecure"
+      - "traefik.http.routers.nats.tls.certresolver=letsencrypt"
+      - "traefik.http.services.nats.loadbalancer.server.port=8000"
+    volumes:
+      - ./nats-config:/nats-config
+    networks:
+      - web
+networks:
+  web:
+    external: true
+    name: web

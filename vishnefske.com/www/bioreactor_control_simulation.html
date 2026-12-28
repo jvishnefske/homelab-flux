@@ -1,0 +1,1139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Equus Bioreactor Control</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
+    <script type="module">
+        import { connect, StringCodec, JSONCodec } from 'https://cdn.jsdelivr.net/npm/@nats-io/nats-core@3.1.0/+esm';
+        window.natsCore = { connect, StringCodec, JSONCodec };
+    </script>
+    <script type="module" src="https://cdn.jsdelivr.net/npm/@rxjs/rx@4.1.0/+esm"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #1a1a2e, #16213e);
+            color: #e0e6ed;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        .app-container {
+            display: flex;
+            height: 100vh;
+        }
+
+        .sidebar {
+            width: 280px;
+            background: rgba(30, 35, 50, 0.95);
+            border-right: 1px solid #3a4553;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .header {
+            padding: 20px;
+            border-bottom: 1px solid #3a4553;
+            background: rgba(20, 25, 40, 0.8);
+        }
+
+        .header h1 {
+            color: #64b5f6;
+            font-size: 1.5rem;
+            font-weight: 300;
+        }
+
+        .status-indicator {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #4caf50;
+            margin-left: 10px;
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.5; }
+            100% { opacity: 1; }
+        }
+
+        .nav-section {
+            padding: 20px 0;
+        }
+
+        .nav-section h3 {
+            padding: 0 20px 10px;
+            color: #90a4ae;
+            font-size: 0.85rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            font-weight: 500;
+        }
+
+        .nav-item {
+            padding: 12px 20px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            border-left: 3px solid transparent;
+        }
+
+        .nav-item:hover {
+            background: rgba(100, 181, 246, 0.1);
+            border-left-color: #64b5f6;
+        }
+
+        .nav-item.active {
+            background: rgba(100, 181, 246, 0.2);
+            border-left-color: #64b5f6;
+            color: #64b5f6;
+        }
+
+        .nav-item i {
+            margin-right: 10px;
+            width: 16px;
+        }
+
+        .main-content {
+            flex: 1;
+            padding: 20px;
+            overflow-y: auto;
+            background: rgba(15, 20, 35, 0.3);
+        }
+
+        .section {
+            display: none;
+        }
+
+        .section.active {
+            display: block;
+        }
+
+        .section-header {
+            margin-bottom: 30px;
+        }
+
+        .section-title {
+            font-size: 2rem;
+            color: #64b5f6;
+            margin-bottom: 10px;
+            font-weight: 300;
+        }
+
+        .section-subtitle {
+            color: #90a4ae;
+            font-size: 1rem;
+        }
+
+        .grid {
+            display: grid;
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+
+        .grid-2 { grid-template-columns: repeat(2, 1fr); }
+        .grid-3 { grid-template-columns: repeat(3, 1fr); }
+        .grid-4 { grid-template-columns: repeat(4, 1fr); }
+
+        .card {
+            background: rgba(30, 35, 50, 0.8);
+            border-radius: 8px;
+            border: 1px solid #3a4553;
+            padding: 20px;
+            backdrop-filter: blur(10px);
+        }
+
+        .card-header {
+            display: flex;
+            justify-content: between;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+
+        .card-title {
+            color: #64b5f6;
+            font-size: 1.1rem;
+            font-weight: 500;
+        }
+
+        .badge {
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            font-weight: 500;
+            text-transform: uppercase;
+        }
+
+        .badge-active { background: #4caf50; color: white; }
+        .badge-inactive { background: #f44336; color: white; }
+        .badge-running { background: #2196f3; color: white; }
+        .badge-complete { background: #4caf50; color: white; }
+        .badge-fault { background: #f44336; color: white; }
+
+        .model-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 15px;
+            background: rgba(40, 45, 60, 0.6);
+            border-radius: 6px;
+            margin-bottom: 10px;
+            border-left: 3px solid #64b5f6;
+        }
+
+        .stage-item {
+            display: flex;
+            align-items: center;
+            padding: 12px;
+            background: rgba(40, 45, 60, 0.4);
+            border-radius: 6px;
+            margin-bottom: 8px;
+        }
+
+        .stage-number {
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            background: #64b5f6;
+            color: white;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin-right: 15px;
+            font-weight: 500;
+        }
+
+        .stage-number.complete {
+            background: #4caf50;
+        }
+
+        .stage-number.current {
+            background: #ff9800;
+            animation: pulse 1.5s infinite;
+        }
+
+        .stage-number.fault {
+            background: #f44336;
+        }
+
+        .btn {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            transition: all 0.2s ease;
+        }
+
+        .btn-primary {
+            background: #64b5f6;
+            color: white;
+        }
+
+        .btn-primary:hover {
+            background: #42a5f5;
+        }
+
+        .btn-secondary {
+            background: #455a64;
+            color: white;
+        }
+
+        .btn-secondary:hover {
+            background: #546e7a;
+        }
+
+        .telemetry-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+
+        .telemetry-card {
+            background: rgba(40, 45, 60, 0.6);
+            border-radius: 6px;
+            padding: 15px;
+            text-align: center;
+        }
+
+        .telemetry-value {
+            font-size: 1.5rem;
+            font-weight: 500;
+            color: #64b5f6;
+            margin-bottom: 5px;
+        }
+
+        .telemetry-label {
+            color: #90a4ae;
+            font-size: 0.85rem;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 6px;
+            background: rgba(40, 45, 60, 0.6);
+            border-radius: 3px;
+            overflow: hidden;
+            margin: 10px 0;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #64b5f6, #42a5f5);
+            transition: width 0.3s ease;
+        }
+
+        .bioreactor-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+            gap: 20px;
+        }
+
+        .bioreactor-card {
+            background: rgba(30, 35, 50, 0.9);
+            border: 1px solid #3a4553;
+            border-radius: 8px;
+            overflow: hidden;
+        }
+
+        .bioreactor-header {
+            padding: 15px 20px;
+            background: rgba(20, 25, 40, 0.8);
+            border-bottom: 1px solid #3a4553;
+        }
+
+        .bioreactor-body {
+            padding: 20px;
+        }
+
+        .port-mapping {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-top: 15px;
+        }
+
+        .port-item {
+            display: flex;
+            justify-content: space-between;
+            padding: 8px;
+            background: rgba(40, 45, 60, 0.4);
+            border-radius: 4px;
+            font-size: 0.85rem;
+        }
+    </style>
+</head>
+<body>
+    <div class="app-container">
+        <div class="sidebar">
+            <div class="header">
+                <h1>Equus Control<span class="status-indicator"></span></h1>
+		<p><b>This is a simulation</b></p>
+            </div>
+            
+            <div class="nav-section">
+                <h3>System</h3>
+                <div class="nav-item active" data-section="physical-models">
+                    <i>🔬</i> Physical Models
+                </div>
+                <div class="nav-item" data-section="control-procedures">
+                    <i>⚙️</i> Control Procedures
+                </div>
+                <div class="nav-item" data-section="batch-monitoring">
+                    <i>📊</i> Batch Monitoring
+                </div>
+            </div>
+        </div>
+
+        <div class="main-content">
+            <!-- Physical Models Section -->
+            <div class="section active" id="physical-models">
+                <div class="section-header">
+                    <h2 class="section-title">Physical Models</h2>
+                    <p class="section-subtitle">Abstract bioreactor models and configurations</p>
+                </div>
+
+                <div class="grid grid-2">
+                    <div class="card">
+                        <div class="card-header">
+                            <span class="card-title">Available Models</span>
+                            <button class="btn btn-primary">New Model</button>
+                        </div>
+                        <div id="models-list">
+                            <div class="model-item">
+                                <div>
+                                    <strong>Standard Bioreactor v2.1</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">10L working volume</div>
+                                </div>
+                                <span class="badge badge-active">Active</span>
+                            </div>
+                            <div class="model-item">
+                                <div>
+                                    <strong>High-Throughput v1.3</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">2L working volume</div>
+                                </div>
+                                <span class="badge badge-inactive">Inactive</span>
+                            </div>
+                            <div class="model-item">
+                                <div>
+                                    <strong>Large Scale v3.0</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">100L working volume</div>
+                                </div>
+                                <span class="badge badge-active">Active</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <span class="card-title">Model Parameters</span>
+                        </div>
+                        <div class="telemetry-grid">
+                            <div class="telemetry-card">
+                                <div class="telemetry-value">10.0</div>
+                                <div class="telemetry-label">Working Volume (L)</div>
+                            </div>
+                            <div class="telemetry-card">
+                                <div class="telemetry-value">37.0</div>
+                                <div class="telemetry-label">Max Temp (°C)</div>
+                            </div>
+                            <div class="telemetry-card">
+                                <div class="telemetry-value">8</div>
+                                <div class="telemetry-label">pH Range</div>
+                            </div>
+                            <div class="telemetry-card">
+                                <div class="telemetry-value">500</div>
+                                <div class="telemetry-label">Max RPM</div>
+                            </div>
+                        </div>
+                        <div style="margin-top: 20px;">
+                            <button class="btn btn-primary">Edit Model</button>
+                            <button class="btn btn-secondary">Clone Model</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Control Procedures Section -->
+            <div class="section" id="control-procedures">
+                <div class="section-header">
+                    <h2 class="section-title">Control Procedures</h2>
+                    <p class="section-subtitle">Batch control recipes and stage definitions</p>
+                </div>
+
+                <div class="grid grid-2">
+                    <div class="card">
+                        <div class="card-header">
+                            <span class="card-title">Standard Fermentation Recipe</span>
+                            <span class="badge badge-active">Active</span>
+                        </div>
+                        <div id="recipe-stages">
+                            <div class="stage-item">
+                                <div class="stage-number complete">1</div>
+                                <div>
+                                    <strong>Sterilization</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">121°C for 15 minutes</div>
+                                </div>
+                            </div>
+                            <div class="stage-item">
+                                <div class="stage-number complete">2</div>
+                                <div>
+                                    <strong>Cooling</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">Cool to 37°C</div>
+                                </div>
+                            </div>
+                            <div class="stage-item">
+                                <div class="stage-number current">3</div>
+                                <div>
+                                    <strong>Inoculation</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">Add culture, pH 7.0</div>
+                                </div>
+                            </div>
+                            <div class="stage-item">
+                                <div class="stage-number">4</div>
+                                <div>
+                                    <strong>Growth Phase</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">24-48 hours</div>
+                                </div>
+                            </div>
+                            <div class="stage-item">
+                                <div class="stage-number">5</div>
+                                <div>
+                                    <strong>Production Phase</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">72 hours</div>
+                                </div>
+                            </div>
+                            <div class="stage-item">
+                                <div class="stage-number">6</div>
+                                <div>
+                                    <strong>Harvest</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">Collection and cleanup</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <span class="card-title">Stage Details</span>
+                        </div>
+                        <h4 style="color: #64b5f6; margin-bottom: 15px;">Stage 3: Inoculation</h4>
+                        
+                        <div style="margin-bottom: 20px;">
+                            <strong>Gating Criteria:</strong>
+                            <ul style="margin: 10px 0 0 20px; color: #90a4ae;">
+                                <li>Temperature: 37.0°C ± 0.5°C</li>
+                                <li>pH Level: 7.0 ± 0.2</li>
+                                <li>Dissolved O₂: > 80% saturation</li>
+                                <li>Agitation: 150 RPM</li>
+                            </ul>
+                        </div>
+
+                        <div style="margin-bottom: 20px;">
+                            <strong>Actions:</strong>
+                            <ul style="margin: 10px 0 0 20px; color: #90a4ae;">
+                                <li>Open inoculation port</li>
+                                <li>Maintain sterile conditions</li>
+                                <li>Monitor cell density</li>
+                                <li>Adjust pH if needed</li>
+                            </ul>
+                        </div>
+
+                        <div style="margin-bottom: 20px;">
+                            <strong>Completion Criteria:</strong>
+                            <ul style="margin: 10px 0 0 20px; color: #90a4ae;">
+                                <li>Stable OD₆₀₀ > 0.1</li>
+                                <li>No contamination detected</li>
+                                <li>pH within range for 30 minutes</li>
+                            </ul>
+                        </div>
+
+                        <button class="btn btn-primary">Edit Stage</button>
+                        <button class="btn btn-secondary">View Timeline</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Batch Monitoring Section -->
+            <div class="section" id="batch-monitoring">
+                <div class="section-header">
+                    <h2 class="section-title">Batch Monitoring</h2>
+		    <p class="section-subtitle"><b>Simulated</b> Real-time telemetry and batch progress tracking</p>
+                </div>
+
+                <div class="bioreactor-grid">
+                    <div class="bioreactor-card">
+                        <div class="bioreactor-header">
+                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                                <div>
+                                    <strong>Bioreactor BR-001</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">Standard Bioreactor v2.1</div>
+                                </div>
+                                <span class="badge badge-running">Running</span>
+                            </div>
+                        </div>
+                        <div class="bioreactor-body">
+                            <div style="margin-bottom: 15px;">
+                                <strong>Current Stage: Inoculation (3/6)</strong>
+                                <div class="progress-bar">
+                                    <div class="progress-fill" style="width: 50%;"></div>
+                                </div>
+                                <div style="color: #90a4ae; font-size: 0.85rem;">Runtime: 6h 45m</div>
+                            </div>
+
+                            <div class="telemetry-grid">
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value">37.0</div>
+                                    <div class="telemetry-label">Temperature (°C)</div>
+                                </div>
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value">7.1</div>
+                                    <div class="telemetry-label">pH</div>
+                                </div>
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value">85</div>
+                                    <div class="telemetry-label">DO (%)</div>
+                                </div>
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value">150</div>
+                                    <div class="telemetry-label">RPM</div>
+                                </div>
+                            </div>
+
+                            <div class="port-mapping">
+                                <div class="port-item">
+                                    <span>Temp Probe</span>
+                                    <span>AI-1</span>
+                                </div>
+                                <div class="port-item">
+                                    <span>pH Probe</span>
+                                    <span>AI-2</span>
+                                </div>
+                                <div class="port-item">
+                                    <span>DO Probe</span>
+                                    <span>AI-3</span>
+                                </div>
+                                <div class="port-item">
+                                    <span>Agitator</span>
+                                    <span>AO-1</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="bioreactor-card">
+                        <div class="bioreactor-header">
+                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                                <div>
+                                    <strong>Bioreactor BR-002</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">High-Throughput v1.3</div>
+                                </div>
+                                <span class="badge badge-complete">Complete</span>
+                            </div>
+                        </div>
+                        <div class="bioreactor-body">
+                            <div style="margin-bottom: 15px;">
+                                <strong>Batch Complete: Harvest (6/6)</strong>
+                                <div class="progress-bar">
+                                    <div class="progress-fill" style="width: 100%;"></div>
+                                </div>
+                                <div style="color: #90a4ae; font-size: 0.85rem;">Total runtime: 4d 12h 30m</div>
+                            </div>
+
+                            <div class="telemetry-grid">
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value">25.0</div>
+                                    <div class="telemetry-label">Temperature (°C)</div>
+                                </div>
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value">7.2</div>
+                                    <div class="telemetry-label">pH</div>
+                                </div>
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value">0</div>
+                                    <div class="telemetry-label">DO (%)</div>
+                                </div>
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value">0</div>
+                                    <div class="telemetry-label">RPM</div>
+                                </div>
+                            </div>
+
+                            <div class="port-mapping">
+                                <div class="port-item">
+                                    <span>Temp Probe</span>
+                                    <span>AI-4</span>
+                                </div>
+                                <div class="port-item">
+                                    <span>pH Probe</span>
+                                    <span>AI-5</span>
+                                </div>
+                                <div class="port-item">
+                                    <span>DO Probe</span>
+                                    <span>AI-6</span>
+                                </div>
+                                <div class="port-item">
+                                    <span>Agitator</span>
+                                    <span>AO-2</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="bioreactor-card">
+                        <div class="bioreactor-header">
+                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                                <div>
+                                    <strong>Bioreactor BR-003</strong>
+                                    <div style="color: #90a4ae; font-size: 0.9rem;">Large Scale v3.0</div>
+                                </div>
+                                <span class="badge badge-fault">Fault</span>
+                            </div>
+                        </div>
+                        <div class="bioreactor-body">
+                            <div style="margin-bottom: 15px;">
+                                <strong>Fault at Stage: Growth Phase (4/6)</strong>
+                                <div class="progress-bar">
+                                    <div class="progress-fill" style="width: 67%; background: #f44336;"></div>
+                                </div>
+                                <div style="color: #f44336; font-size: 0.85rem;">Fault: pH out of range</div>
+                            </div>
+
+                            <div class="telemetry-grid">
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value">37.2</div>
+                                    <div class="telemetry-label">Temperature (°C)</div>
+                                </div>
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value" style="color: #f44336;">5.8</div>
+                                    <div class="telemetry-label">pH</div>
+                                </div>
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value">92</div>
+                                    <div class="telemetry-label">DO (%)</div>
+                                </div>
+                                <div class="telemetry-card">
+                                    <div class="telemetry-value">200</div>
+                                    <div class="telemetry-label">RPM</div>
+                                </div>
+                            </div>
+
+                            <div class="port-mapping">
+                                <div class="port-item">
+                                    <span>Temp Probe</span>
+                                    <span>AI-7</span>
+                                </div>
+                                <div class="port-item">
+                                    <span>pH Probe</span>
+                                    <span style="color: #f44336;">AI-8</span>
+                                </div>
+                                <div class="port-item">
+                                    <span>DO Probe</span>
+                                    <span>AI-9</span>
+                                </div>
+                                <div class="port-item">
+                                    <span>Agitator</span>
+                                    <span>AO-3</span>
+                                </div>
+                            </div>
+
+                            <div style="margin-top: 15px;">
+                                <button class="btn btn-primary">Reset Batch</button>
+                                <button class="btn btn-secondary">View Logs</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Application State Management
+        class BioreactorApp {
+            constructor() {
+                this.models = new Map();
+                this.recipes = new Map();
+                this.bioreactors = new Map();
+                this.telemetryData = new Map();
+                
+                this.init();
+            }
+
+            init() {
+                this.setupNavigation();
+                this.loadInitialData();
+                this.startTelemetrySimulation();
+            }
+
+            setupNavigation() {
+                const navItems = document.querySelectorAll('.nav-item');
+                const sections = document.querySelectorAll('.section');
+
+                navItems.forEach(item => {
+                    item.addEventListener('click', () => {
+                        const sectionId = item.getAttribute('data-section');
+                        
+                        // Update nav active state
+                        navItems.forEach(nav => nav.classList.remove('active'));
+                        item.classList.add('active');
+                        
+                        // Update section visibility
+                        sections.forEach(section => section.classList.remove('active'));
+                        document.getElementById(sectionId).classList.add('active');
+                    });
+                });
+            }
+
+            loadInitialData() {
+                // Initialize models
+                this.models.set('standard-v2', {
+                    id: 'standard-v2',
+                    name: 'Standard Bioreactor v2.1',
+                    workingVolume: 10.0,
+                    maxTemp: 37.0,
+                    pHRange: 8,
+                    maxRPM: 500,
+                    active: true
+                });
+
+                // Initialize recipes with stages
+                this.recipes.set('standard-fermentation', {
+                    id: 'standard-fermentation',
+                    name: 'Standard Fermentation Recipe',
+                    stages: [
+                        { id: 1, name: 'Sterilization', description: '121°C for 15 minutes', status: 'complete' },
+                        { id: 2, name: 'Cooling', description: 'Cool to 37°C', status: 'complete' },
+                        { id: 3, name: 'Inoculation', description: 'Add culture, pH 7.0', status: 'current' },
+                        { id: 4, name: 'Growth Phase', description: '24-48 hours', status: 'pending' },
+                        { id: 5, name: 'Production Phase', description: '72 hours', status: 'pending' },
+                        { id: 6, name: 'Harvest', description: 'Collection and cleanup', status: 'pending' }
+                    ]
+                });
+
+                // Initialize bioreactors
+                this.bioreactors.set('BR-001', {
+                    id: 'BR-001',
+                    name: 'Bioreactor BR-001',
+                    modelId: 'standard-v2',
+                    status: 'running',
+                    currentStage: 3,
+                    totalStages: 6,
+                    progress: 50,
+                    runtime: '6h 45m',
+                    portMapping: {
+                        'Temp Probe': 'AI-1',
+                        'pH Probe': 'AI-2',
+                        'DO Probe': 'AI-3',
+                        'Agitator': 'AO-1'
+                    }
+                });
+
+                this.bioreactors.set('BR-002', {
+                    id: 'BR-002',
+                    name: 'Bioreactor BR-002',
+                    modelId: 'high-throughput-v1',
+                    status: 'complete',
+                    currentStage: 6,
+                    totalStages: 6,
+                    progress: 100,
+                    runtime: '4d 12h 30m',
+                    portMapping: {
+                        'Temp Probe': 'AI-4',
+                        'pH Probe': 'AI-5',
+                        'DO Probe': 'AI-6',
+                        'Agitator': 'AO-2'
+                    }
+                });
+
+                this.bioreactors.set('BR-003', {
+                    id: 'BR-003',
+                    name: 'Bioreactor BR-003',
+                    modelId: 'large-scale-v3',
+                    status: 'fault',
+                    currentStage: 4,
+                    totalStages: 6,
+                    progress: 67,
+                    fault: 'pH out of range',
+                    portMapping: {
+                        'Temp Probe': 'AI-7',
+                        'pH Probe': 'AI-8',
+                        'DO Probe': 'AI-9',
+                        'Agitator': 'AO-3'
+                    }
+                });
+            }
+
+            startTelemetrySimulation() {
+                // Simulate real-time telemetry updates
+                setInterval(() => {
+                    this.updateTelemetry();
+                }, 2000);
+            }
+
+            updateTelemetry() {
+                // Simulate telemetry data updates
+                const bioreactors = document.querySelectorAll('.bioreactor-card');
+                
+                bioreactors.forEach((card, index) => {
+                    const telemetryValues = card.querySelectorAll('.telemetry-value');
+                    
+                    if (index === 0) { // BR-001 - Running
+                        // Add small random variations
+                        const temp = 37.0 + (Math.random() - 0.5) * 0.2;
+                        const pH = 7.1 + (Math.random() - 0.5) * 0.1;
+                        const DO = 85 + (Math.random() - 0.5) * 5;
+                        const RPM = 150 + (Math.random() - 0.5) * 5;
+                        
+                        telemetryValues[0].textContent = temp.toFixed(1);
+                        telemetryValues[1].textContent = pH.toFixed(1);
+                        telemetryValues[2].textContent = Math.round(DO);
+                        telemetryValues[3].textContent = Math.round(RPM);
+                    }
+                });
+            }
+
+            // Module Communication System
+            publishEvent(eventType, data) {
+                // Loosely coupled module communication
+                window.dispatchEvent(new CustomEvent(eventType, { detail: data }));
+            }
+
+            subscribeToEvent(eventType, handler) {
+                window.addEventListener(eventType, handler);
+            }
+
+            // Stage Management
+            advanceStage(bioreactorId) {
+                const bioreactor = this.bioreactors.get(bioreactorId);
+                if (bioreactor && bioreactor.currentStage < bioreactor.totalStages) {
+                    bioreactor.currentStage++;
+                    bioreactor.progress = (bioreactor.currentStage / bioreactor.totalStages) * 100;
+                    
+                    this.publishEvent('stageAdvanced', {
+                        bioreactorId,
+                        stage: bioreactor.currentStage
+                    });
+                }
+            }
+
+            resetBatch(bioreactorId) {
+                const bioreactor = this.bioreactors.get(bioreactorId);
+                if (bioreactor) {
+                    bioreactor.currentStage = 1;
+                    bioreactor.progress = 0;
+                    bioreactor.status = 'running';
+                    bioreactor.fault = null;
+                    
+                    this.publishEvent('batchReset', { bioreactorId });
+                }
+            }
+
+            // Model Management
+            addModel(modelData) {
+                this.models.set(modelData.id, modelData);
+                this.publishEvent('modelAdded', modelData);
+            }
+
+            updateModel(modelId, updates) {
+                const model = this.models.get(modelId);
+                if (model) {
+                    Object.assign(model, updates);
+                    this.publishEvent('modelUpdated', { modelId, updates });
+                }
+            }
+
+            // Recipe Management
+            addRecipe(recipeData) {
+                this.recipes.set(recipeData.id, recipeData);
+                this.publishEvent('recipeAdded', recipeData);
+            }
+
+            updateRecipeStage(recipeId, stageId, updates) {
+                const recipe = this.recipes.get(recipeId);
+                if (recipe) {
+                    const stage = recipe.stages.find(s => s.id === stageId);
+                    if (stage) {
+                        Object.assign(stage, updates);
+                        this.publishEvent('recipeStageUpdated', { recipeId, stageId, updates });
+                    }
+                }
+            }
+
+            // Gating Criteria Validation
+            validateGatingCriteria(bioreactorId, stageId) {
+                const bioreactor = this.bioreactors.get(bioreactorId);
+                if (!bioreactor) return false;
+
+                // Get current telemetry
+                const telemetry = this.getCurrentTelemetry(bioreactorId);
+                
+                // Example gating criteria for stage 3 (Inoculation)
+                if (stageId === 3) {
+                    const tempOK = Math.abs(telemetry.temperature - 37.0) <= 0.5;
+                    const pHOK = Math.abs(telemetry.pH - 7.0) <= 0.2;
+                    const doOK = telemetry.dissolvedO2 > 80;
+                    const rpmOK = telemetry.rpm === 150;
+                    
+                    return tempOK && pHOK && doOK && rpmOK;
+                }
+                
+                return true; // Default pass for other stages
+            }
+
+            getCurrentTelemetry(bioreactorId) {
+                // Get current telemetry data for a bioreactor
+                return this.telemetryData.get(bioreactorId) || {
+                    temperature: 37.0,
+                    pH: 7.1,
+                    dissolvedO2: 85,
+                    rpm: 150
+                };
+            }
+
+            // NATS Integration (placeholder for real implementation)
+            async connectToNATS() {
+                try {
+                    if (window.natsCore) {
+                        // Example NATS connection
+                        console.log('NATS Core available for real-time communication');
+                        // const nc = await window.natsCore.connect({ servers: "ws://localhost:8080" });
+                        // return nc;
+                    }
+                } catch (error) {
+                    console.log('NATS connection not available:', error);
+                }
+                return null;
+            }
+        }
+
+        // Physical Models Module
+        class PhysicalModelsModule {
+            constructor(app) {
+                this.app = app;
+                this.init();
+            }
+
+            init() {
+                // Subscribe to model events
+                this.app.subscribeToEvent('modelAdded', this.onModelAdded.bind(this));
+                this.app.subscribeToEvent('modelUpdated', this.onModelUpdated.bind(this));
+                
+                // Setup UI interactions
+                this.setupModelInteractions();
+            }
+
+            setupModelInteractions() {
+                // Add event listeners for model management
+                const newModelBtn = document.querySelector('[data-section="physical-models"] .btn-primary');
+                if (newModelBtn) {
+                    newModelBtn.addEventListener('click', this.showNewModelDialog.bind(this));
+                }
+            }
+
+            onModelAdded(event) {
+                console.log('Model added:', event.detail);
+                this.refreshModelsDisplay();
+            }
+
+            onModelUpdated(event) {
+                console.log('Model updated:', event.detail);
+                this.refreshModelsDisplay();
+            }
+
+            showNewModelDialog() {
+                // Placeholder for model creation dialog
+                console.log('Show new model dialog');
+            }
+
+            refreshModelsDisplay() {
+                // Update the models list display
+                console.log('Refreshing models display');
+            }
+        }
+
+        // Control Procedures Module
+        class ControlProceduresModule {
+            constructor(app) {
+                this.app = app;
+                this.init();
+            }
+
+            init() {
+                // Subscribe to recipe events
+                this.app.subscribeToEvent('recipeAdded', this.onRecipeAdded.bind(this));
+                this.app.subscribeToEvent('recipeStageUpdated', this.onRecipeStageUpdated.bind(this));
+                
+                this.setupRecipeInteractions();
+            }
+
+            setupRecipeInteractions() {
+                // Setup stage editing and recipe management
+                const editStageBtn = document.querySelector('[data-section="control-procedures"] .btn-primary');
+                if (editStageBtn) {
+                    editStageBtn.addEventListener('click', this.editCurrentStage.bind(this));
+                }
+            }
+
+            onRecipeAdded(event) {
+                console.log('Recipe added:', event.detail);
+            }
+
+            onRecipeStageUpdated(event) {
+                console.log('Recipe stage updated:', event.detail);
+            }
+
+            editCurrentStage() {
+                console.log('Edit current stage');
+                // Show stage editing interface
+            }
+
+            validateStageCompletion(stageId, criteria) {
+                // Validate if stage completion criteria are met
+                return this.app.validateGatingCriteria('BR-001', stageId);
+            }
+        }
+
+        // Batch Monitoring Module
+        class BatchMonitoringModule {
+            constructor(app) {
+                this.app = app;
+                this.init();
+            }
+
+            init() {
+                // Subscribe to batch events
+                this.app.subscribeToEvent('stageAdvanced', this.onStageAdvanced.bind(this));
+                this.app.subscribeToEvent('batchReset', this.onBatchReset.bind(this));
+                
+                this.setupMonitoringInteractions();
+                this.startTelemetryDisplay();
+            }
+
+            setupMonitoringInteractions() {
+                // Setup reset and log viewing buttons
+                const resetBtns = document.querySelectorAll('[data-section="batch-monitoring"] .btn-primary');
+                resetBtns.forEach(btn => {
+                    if (btn.textContent === 'Reset Batch') {
+                        btn.addEventListener('click', () => {
+                            const bioreactorId = 'BR-003'; // Get from context
+                            this.app.resetBatch(bioreactorId);
+                        });
+                    }
+                });
+            }
+
+            onStageAdvanced(event) {
+                console.log('Stage advanced:', event.detail);
+                this.updateBatchDisplay(event.detail.bioreactorId);
+            }
+
+            onBatchReset(event) {
+                console.log('Batch reset:', event.detail);
+                this.updateBatchDisplay(event.detail.bioreactorId);
+            }
+
+            updateBatchDisplay(bioreactorId) {
+                // Update the display for a specific bioreactor
+                console.log('Updating batch display for:', bioreactorId);
+            }
+
+            startTelemetryDisplay() {
+                // Real-time telemetry display updates
+                setInterval(() => {
+                    this.updateTelemetryDisplays();
+                }, 1000);
+            }
+
+            updateTelemetryDisplays() {
+                // Update telemetry values in the UI
+                // This is handled by the main app's updateTelemetry method
+            }
+        }
+
+        // Initialize the application
+        document.addEventListener('DOMContentLoaded', () => {
+            const app = new BioreactorApp();
+            
+            // Initialize modules
+            const physicalModels = new PhysicalModelsModule(app);
+            const controlProcedures = new ControlProceduresModule(app);
+            const batchMonitoring = new BatchMonitoringModule(app);
+            
+            // Make app globally available for debugging
+            window.bioreactorApp = app;
+            
+            console.log('Bioreactor Control System initialized');
+        });
+    </script>
+</body>
+</html>

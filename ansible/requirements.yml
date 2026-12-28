@@ -1,4 +1,7 @@
 # ansible-galaxy collection install -r ansible/requirements.yml
+# Fetch the pinned tag directly from GitHub rather than galaxy.ansible.com so
+# Galaxy outages (HTTP 503) do not stall CI.
 collections:
-  - name: kubernetes.core
+  - name: https://github.com/ansible-collections/kubernetes.core.git
+    type: git
     version: 6.6.0
