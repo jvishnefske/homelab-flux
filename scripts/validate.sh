@@ -56,6 +56,28 @@ while IFS=$'\t' read -r name path sub; do
     if ! diff -u "$work/edge-apps.allowed" "$work/edge-apps.objects"; then
       echo "   the edge apps differ from overlays/edge/allowed-objects.txt"; status=1
     fi
+    # imagePullPolicy: Never means the node must already hold the image:
+    # nothing here pulls it. Name them every run; fail on one that
+    # overlays/edge/preloaded-images.txt (names, not tags: deploy-site.sh
+    # bumps those) has not acknowledged, i.e. that the NixOS config may not
+    # preload on the edge node. Contract: README.md, "Images".
+    echo "   images the edge apps need preloaded on the node (imagePullPolicy: Never):"
+    $subst neverpull < "$out" | sort > "$work/edge-never.images"
+    if [[ -s "$work/edge-never.images" ]]; then
+      sed 's/^/     /' "$work/edge-never.images"
+    else
+      echo "     (none)"
+    fi
+    sed 's/:[^:/]*$//' "$work/edge-never.images" | sort -u > "$work/edge-never.names"
+    { grep -vE '^(#|[[:space:]]*$)' "$repo/overlays/edge/preloaded-images.txt" || true; } | sort -u > "$work/edge-never.allowed"
+    if ! diff -u "$work/edge-never.allowed" "$work/edge-never.names"; then
+      echo "   the Never-pull images differ from overlays/edge/preloaded-images.txt;"
+      echo "   the NixOS config must preload each one (README.md, \"Images\")"; status=1
+    elif [[ -s "$work/edge-never.names" ]]; then
+      echo "   all acknowledged by overlays/edge/preloaded-images.txt (NixOS services.k3s.images must carry them)"
+    else
+      echo "   none required (all edge app images pull from a registry)"
+    fi
   fi
 done < <($subst kustomizations "$repo/clusters/$cluster")
 done
@@ -67,8 +89,8 @@ echo "== substitution fails on a missing variable"
 if echo 'a: ${NOT_DEFINED_ANYWHERE}' | $subst subst "$repo/scripts/ci-cluster-vars.env" >/dev/null 2>&1; then
   echo "   flux-subst.py accepted an undefined variable"; status=1
 fi
-# And every variable the edge uses is one of the three ansible/cluster.yml sets.
-for v in $(grep -rhoE '\$\{[A-Z_]+' "$repo/apps/vishnefske/site.yaml" "$repo/apps/vishnefske/aluda.yaml" "$repo/infrastructure" | sort -u | tr -d '$\{'); do
+# Required edge variables must be supplied; ${VAR:-default} is optional.
+for v in $( { grep -rhoE '\$\{[A-Z_]+\}' "$repo/apps/vishnefske/site.yaml" "$repo/apps/vishnefske/aluda.yaml" "$repo/infrastructure" || true; } | sort -u | tr -d "\${}"); do
   grep -q "^$v=" "$repo/scripts/ci-cluster-vars.env" || { echo "   edge uses \${$v}, not in ci-cluster-vars.env"; status=1; }
 done
 

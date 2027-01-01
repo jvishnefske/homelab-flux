@@ -1,0 +1,140 @@
+# Coverage-guided fuzzing of the admin console's parsers (Jazzer.js) and the edge-ca signer's
+# DER walker and URL check (atheris). Bounded on every pull request and push to main (60 s per
+# target), longer on the daily schedule (600 s per target), any length on demand. Each target's
+# grown corpus is cached and restored by the next run, so scheduled runs accumulate coverage.
+# The targets and their oracles are described in fuzz/README.md.
+name: Fuzz
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds to fuzz each target
+        required: false
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The same pins as ci.yml.
+  NODE_VERSION: "22.23.5"
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  js:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [admin_session, admin_claims, admin_net, admin_enroll]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Jazzer.js
+        run: npm ci --no-audit --no-fund
+        working-directory: fuzz
+
+      - name: Restore corpus
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/work/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+
+      - name: Fuzz
+        working-directory: fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          EVENT: ${{ github.event_name }}
+          INPUT_SECONDS: ${{ inputs.seconds }}
+        run: |
+          case "$EVENT" in
+            schedule) secs=600 ;;
+            workflow_dispatch) secs="${INPUT_SECONDS:-300}" ;;
+            *) secs=60 ;;
+          esac
+          case "$secs" in
+            '' | *[!0-9]*) echo "::error::seconds must be a whole number"; exit 1 ;;
+          esac
+          mkdir -p "work/$TARGET" artifacts
+          npx jazzer "fuzz_$TARGET.js" "work/$TARGET" "corpus/$TARGET" \
+            -i admin/app/server.js -i fuzz/fuzz_admin -- \
+            -max_total_time="$secs" -timeout=10 -rss_limit_mb=2048 \
+            -artifact_prefix="artifacts/$TARGET-"
+
+      - name: Upload crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  python:
+    name: fuzz (signer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install atheris (hash-locked wheel)
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: \
+            -r fuzz/requirements.txt
+
+      - name: Restore corpus
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/work/signer
+          key: fuzz-corpus-signer-${{ github.run_id }}
+          restore-keys: fuzz-corpus-signer-
+
+      - name: Fuzz
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_SECONDS: ${{ inputs.seconds }}
+        run: |
+          case "$EVENT" in
+            schedule) secs=600 ;;
+            workflow_dispatch) secs="${INPUT_SECONDS:-300}" ;;
+            *) secs=60 ;;
+          esac
+          case "$secs" in
+            '' | *[!0-9]*) echo "::error::seconds must be a whole number"; exit 1 ;;
+          esac
+          mkdir -p fuzz/work/signer fuzz/artifacts
+          python -I fuzz/fuzz_signer.py fuzz/work/signer fuzz/corpus/signer \
+            -max_total_time="$secs" -timeout=10 -rss_limit_mb=2048 \
+            -artifact_prefix=fuzz/artifacts/signer-
+
+      - name: Upload crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-signer
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14

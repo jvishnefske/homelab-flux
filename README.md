@@ -23,6 +23,31 @@ Let's Encrypt e-mail and the owner's e-mail are substituted by Flux from the
 `cluster-vars` Secret (`postBuild.substituteFrom`); credentials live in
 Secrets created out of band (see [Secrets](#secrets)).
 
+### `LETSENCRYPT_SERVER` (optional cluster-vars key)
+
+The ACME directory the `letsencrypt` ClusterIssuer registers with. Not set in
+`cluster-vars` by default, so the manifest's default applies and production
+Let's Encrypt (`https://acme-v02.api.letsencrypt.org/directory`) is used;
+existing clusters need no change. Test or dev nodes set it in their
+`cluster-vars` Secret (`ansible/cluster.yml` does not manage it, so add the key
+with `kubectl -n flux-system patch secret cluster-vars --type merge -p
+'{"stringData":{"LETSENCRYPT_SERVER":"..."}}'`, or in the node's own Secret):
+
+| Use | Value |
+|---|---|
+| production (default) | `https://acme-v02.api.letsencrypt.org/directory` |
+| staging | `https://acme-staging-v02.api.letsencrypt.org/directory` |
+| offline test node | any non-resolvable URL, e.g. `https://acme.invalid/directory` |
+
+The ClusterIssuer name (`letsencrypt`) and `privateKeySecretRef`
+(`letsencrypt-account`) stay the same for every server: cert-manager registers
+the account key once per server URL, a node targets one server at a time, and
+Certificates reference the issuer by name, so renaming for staging would force
+edits to every Ingress. A node moved from production to staging should delete
+the `letsencrypt-account` Secret so it gets a fresh key. Note that
+`LETSENCRYPT_EMAIL` must still be an address the server accepts (staging
+rejects `.invalid` too).
+
 ## How changes reach the cluster
 
 ```
@@ -82,7 +107,9 @@ overlays/edge/           kustomize overlays ON the existing manifests:
   controllers/           cert-manager without the wyse pin, memory limits; Traefik tuning
   configs/               ClusterIssuer, CoreDNS override, TLS 1.3 (unchanged)
   apps/                  apps/vishnefske minus everything but site, aluda and /rust's Service
+                         (aluda pulls from GHCR; README.md there covers preloading site off NixOS)
   allowed-objects.txt    what overlays/edge/apps may build; validate fails otherwise
+  preloaded-images.txt   images overlays/edge/apps runs with imagePullPolicy: Never; validate fails otherwise
 ```
 
 `clusters/homelab` is untouched and stays the entry point for the full cluster;
@@ -182,7 +209,17 @@ NixOS repo bumps it after the images are on the nodes, in an automerge PR
 (branch `deploy-site/<tag>`) like any other change. The middleware images
 (`localhost/mw/*`) and the aluda web app (`localhost/aluda/aluda-app`) are built
 the same way in their own repos, carry those repos' revisions and reach the
-nodes by the same route.
+nodes by the same route. A node that is not a NixOS slot image has to import
+them by hand: [overlays/edge/apps/README.md](overlays/edge/apps/README.md).
+
+The edge overlay (`overlays/edge/apps`) patches both `site`
+(`ghcr.io/jvishnefske/vishnefske-site`) and `aluda`
+(`ghcr.io/jvishnefske/aluda-app`) to pull their public, digest-pinned,
+cosign-signed GHCR images (`imagePullPolicy: IfNotPresent`), so an edge node
+needs no Nix-preloaded images to run them. `scripts/validate.sh` still checks
+every `imagePullPolicy: Never` image the edge overlay builds against
+`overlays/edge/preloaded-images.txt` (currently empty), failing if a new
+unacknowledged `Never`-pull image is introduced.
 
 Upstream images are pinned by tag (some also by digest) and pulled on first
 use (`imagePullPolicy: IfNotPresent`): Prometheus and Grafana from Docker Hub;

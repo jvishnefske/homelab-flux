@@ -1,0 +1,76 @@
+{
+  "identityProviders": [
+    {
+      "alias": "azure",
+      "displayName": "Sign in with Microsoft",
+      "providerId": "oidc",
+      "enabled": true,
+      "updateProfileFirstLoginMode": "on",
+      "trustEmail": true,
+      "storeToken": false,
+      "addReadTokenRoleOnCreate": false,
+      "authenticateByDefault": false,
+      "linkOnly": false,
+      "firstBrokerLoginFlowAlias": "first broker login",
+      "config": {
+        "clientId": "${env.AZURE_CLIENT_ID}",
+        "clientSecret": "${env.AZURE_CLIENT_SECRET}",
+        "tokenUrl": "https://login.microsoftonline.com/${env.AZURE_TENANT_ID}/oauth2/v2.0/token",
+        "authorizationUrl": "https://login.microsoftonline.com/${env.AZURE_TENANT_ID}/oauth2/v2.0/authorize",
+        "logoutUrl": "https://login.microsoftonline.com/${env.AZURE_TENANT_ID}/oauth2/v2.0/logout",
+        "userInfoUrl": "https://graph.microsoft.com/oidc/userinfo",
+        "issuer": "https://login.microsoftonline.com/${env.AZURE_TENANT_ID}/v2.0",
+        "jwksUrl": "https://login.microsoftonline.com/${env.AZURE_TENANT_ID}/discovery/v2.0/keys",
+        "validateSignature": "true",
+        "useJwksUrl": "true",
+        "defaultScope": "openid profile email",
+        "prompt": "login",
+        "backchannelSupported": "false",
+        "disableUserInfo": "false",
+        "acceptsPromptNoneForwardFromClient": "false",
+        "syncMode": "IMPORT"
+      }
+    }
+  ],
+  "identityProviderMappers": [
+    {
+      "name": "azure-email",
+      "identityProviderAlias": "azure",
+      "identityProviderMapper": "oidc-user-attribute-idp-mapper",
+      "config": {
+        "claim": "email",
+        "user.attribute": "email",
+        "syncMode": "INHERIT"
+      }
+    },
+    {
+      "name": "azure-firstName",
+      "identityProviderAlias": "azure",
+      "identityProviderMapper": "oidc-user-attribute-idp-mapper",
+      "config": {
+        "claim": "given_name",
+        "user.attribute": "firstName",
+        "syncMode": "INHERIT"
+      }
+    },
+    {
+      "name": "azure-lastName",
+      "identityProviderAlias": "azure",
+      "identityProviderMapper": "oidc-user-attribute-idp-mapper",
+      "config": {
+        "claim": "family_name",
+        "user.attribute": "lastName",
+        "syncMode": "INHERIT"
+      }
+    },
+    {
+      "name": "azure-username",
+      "identityProviderAlias": "azure",
+      "identityProviderMapper": "oidc-username-idp-mapper",
+      "config": {
+        "template": "${CLAIM.email}",
+        "syncMode": "INHERIT"
+      }
+    }
+  ]
+}

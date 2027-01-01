@@ -1,0 +1,94 @@
+name: vishnefske
+
+# Unified Compose project for vishnefske.com.
+#
+# docker compose up -d                       -> web edge only (traefik + dockerproxy + apache)
+# docker compose --profile services up -d    -> + postgres/keycloak/gitea/gerrit
+# docker compose --profile nats up -d        -> + NATS
+#
+# The optional stacks live in their own files, pulled in via include below.
+include:
+  - path: ./services/compose.yaml
+    env_file: ./services/.env
+  - path: ./nats-standalone/compose.yaml
+    env_file: ./nats-standalone/.env
+
+services:
+  # Reverse proxy + automatic TLS (Let's Encrypt).
+  traefik:
+    image: traefik:v3.5
+    container_name: traefik
+    restart: unless-stopped
+    depends_on:
+      - dockerproxy
+    ports:
+      - "80:80"
+      - "443:443"
+    command:
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http3
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      # Service discovery through the hardened socket proxy (not the raw socket).
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.endpoint=tcp://dockerproxy:2375
+      # ACME / Let's Encrypt (TLS-ALPN challenge).
+      - --certificatesresolvers.letsencrypt.acme.email=${LETSENCRYPT_EMAIL}
+      - --certificatesresolvers.letsencrypt.acme.storage=/acme.json
+      - --certificatesresolvers.letsencrypt.acme.tlschallenge=true
+      - --api.dashboard=true
+      - --api.insecure=false
+      - --log.level=INFO
+      - --providers.file.directory=/dynamic
+      - --providers.file.watch=true
+    volumes:
+      - ./letsencrypt/acme.json:/acme.json
+      - ./dynamic:/dynamic:ro
+    networks:
+      - web
+      - socketproxy
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.dashboard.rule=Host(`traefik.${TRAEFIK_DOMAIN}`)
+      - traefik.http.routers.dashboard.entrypoints=websecure
+      - traefik.http.routers.dashboard.tls.certresolver=letsencrypt
+      - traefik.http.routers.dashboard.service=api@internal
+
+  # Read-only Docker API proxy. Isolates the docker socket from the
+  # internet-facing traefik container, and rewrites traefik's pinned API
+  # version (/v1.24/) up to /v1.44/ so it works with Docker Engine >= 29
+  # (whose minimum API version is 1.40).
+  dockerproxy:
+    image: nginx:alpine
+    container_name: dockerproxy
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./dockerproxy/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - socketproxy
+
+  # Static website (https://vishnefske.com).
+  apache:
+    image: httpd:2.4
+    container_name: apache
+    restart: unless-stopped
+    volumes:
+      - ./www:/usr/local/apache2/htdocs:ro
+    networks:
+      - web
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.apache.rule=Host(`${SITE_HOST}`)
+      - traefik.http.routers.apache.entrypoints=websecure
+      - traefik.http.routers.apache.tls.certresolver=letsencrypt
+      - traefik.http.services.apache.loadbalancer.server.port=80
+
+networks:
+  web:
+    external: true
+    name: web
+  socketproxy:
+    name: vishnefske_socketproxy

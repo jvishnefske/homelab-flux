@@ -1,0 +1,29 @@
+# What the Lint gate checks, written down rather than inherited. Ruff's
+# default selection changes between releases, and a gate whose meaning drifts
+# with the tool is not a gate: ci.yml pins the version, this pins the rules.
+#
+# ruff.toml rather than pyproject.toml: there is no Python package here, only
+# the edge-ca signer and its tests.
+target-version = "py313"
+# The signer was written at roughly this width; 88 would rewrap most of it
+# for no gain. The formatter holds this line, the Format gate checks it.
+line-length = 100
+
+[lint]
+# E501 is the formatter's job, not the linter's -- ruff's own guidance is to
+# drop it when `ruff format` runs, because the two disagree about the things
+# the formatter cannot break: a PEM template, and shell inside an f-string.
+ignore = ["E501"]
+select = [
+  "E",    # pycodestyle errors
+  "W",    # pycodestyle warnings
+  "F",    # pyflakes
+  "I",    # import sorting
+  "UP",   # pyupgrade
+  "B",    # bugbear
+  "EXE",  # shebang vs the executable bit
+  "PLE",  # pylint errors
+  "PLW",  # pylint warnings
+  "FURB", # refurb
+  "RUF",
+]

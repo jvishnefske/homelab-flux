@@ -1,0 +1,42 @@
+# Publish the Nix-built vishnefske.com service images to
+# ghcr.io/<owner>/vishnefske-<name>:<short rev> (and :latest), signed keyless
+# with cosign.
+name: publish-vishnefske-images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "vishnefske.com/**"
+  workflow_dispatch:
+
+concurrency:
+  group: publish-vishnefske-images
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # cosign keyless: the GitHub OIDC token is the signing identity
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [site, pomodoro, admin, postgres, keycloak, gitea, gerrit, nats]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Build, push, and sign image
+        working-directory: vishnefske.com
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ matrix.image }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: ./scripts/publish-image.sh "${IMAGE}-image" "ghcr.io/${REPO_OWNER}/vishnefske-${IMAGE}" latest

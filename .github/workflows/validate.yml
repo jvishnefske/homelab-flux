@@ -9,7 +9,7 @@ permissions:
 jobs:
   validate:
     name: validate
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -54,7 +54,7 @@ jobs:
   # 2.7.0 that are in it. Bump the rev deliberately, and rerun this job.
   mesh-provision:
     name: mesh-provision
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     env:
       NIXPKGS: github:NixOS/nixpkgs/64ac961a07ffd23b52f06ae9f6e6fc84dad7906e # nixos-26.05
     steps:
@@ -86,7 +86,7 @@ jobs:
   # can't change the PostgreSQL it runs against.
   pond-db:
     name: pond-db
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     env:
       NIXPKGS: github:NixOS/nixpkgs/64ac961a07ffd23b52f06ae9f6e6fc84dad7906e # nixos-26.05
     steps:

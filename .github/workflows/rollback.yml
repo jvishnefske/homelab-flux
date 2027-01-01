@@ -19,7 +19,7 @@ env:
   ARTIFACT: ghcr.io/${{ github.repository_owner }}/homelab-flux-manifests
 jobs:
   rollback:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: fluxcd/flux2/action@dd233c4fadef306a62b7893204f8e3817fecc2b2 # v2.9.5
         with:

@@ -115,15 +115,16 @@ cat > "$work/c.json" <<EOF
   "connections": [
     { "name": "office", "hostname": "192.0.2.10", "port": 5900, "password": "$(printf '%s' "$pw1" | sed 's/\\/\\\\/g; s/"/\\"/g')" },
     { "name": "lab", "hostname": "192.0.2.11", "password": "two",
-      "parameters": { "disable-paste": "false", "read-only": true } }
+      "parameters": { "disable-paste": "false", "read-only": true } },
+    { "name": "rdp", "protocol": "rdp", "hostname": "192.0.2.12", "username": "ru", "password": "rdp-pw-9f3a" }
   ]
 }
 EOF
 export CONNECTIONS="$work/c.json"
 if job; then ok "connections run"; else bad "connections run"; cat "$work/out"; fi
-holds "names logged" grep -q '^connections: lab, office$' "$work/out"
-never "no password logged" grep -qF -e "$pw1" -e two "$work/out"
-check "two connections" "lab,office" "$(q "SELECT string_agg(connection_name, ',' ORDER BY connection_name) FROM guacamole_connection")"
+holds "names logged" grep -q '^connections: lab, office, rdp$' "$work/out"
+never "no password logged" grep -qF -e "$pw1" -e two -e rdp-pw-9f3a "$work/out"
+check "three connections" "lab,office,rdp" "$(q "SELECT string_agg(connection_name, ',' ORDER BY connection_name) FROM guacamole_connection")"
 p() { # p CONNECTION PARAMETER
   local connection=$1 parameter=$2
   q "SELECT parameter_value FROM guacamole_connection_parameter p JOIN guacamole_connection c USING (connection_id) WHERE c.connection_name = '$connection' AND p.parameter_name = '$parameter'"
@@ -135,9 +136,13 @@ check "copy off by default" true "$(p office disable-copy)"
 check "paste off by default" true "$(p office disable-paste)"
 check "paste overridden per connection" false "$(p lab disable-paste)"
 check "a JSON boolean becomes text" true "$(p lab read-only)"
+check "rdp port defaults to 3389" 3389 "$(p rdp port)"
+check "rdp username stored" ru "$(p rdp username)"
+check "rdp ignore-cert default" true "$(p rdp ignore-cert)"
+check "vnc has no rdp default" "" "$(p office ignore-cert)"
 check "no sftp" false "$(p office enable-sftp)"
 check "no recording" "" "$(p office recording-path)"
-check "owner may READ both" 2 \
+check "owner may READ all" 3 \
   "$(q "SELECT count(*) FROM guacamole_connection_permission cp JOIN guacamole_entity e USING (entity_id) WHERE e.name = '$owner' AND permission = 'READ'")"
 office_id=$(q "SELECT connection_id FROM guacamole_connection WHERE connection_name = 'office'")
 
@@ -173,7 +178,7 @@ check "a refused file changed nothing" "$before" \
 # --- the documented example is accepted as it stands
 export CONNECTIONS="$here/connections.example.json"
 holds "connections.example.json run" job
-check "example: both connections" "desk,lab (view only, paste allowed)" \
+check "example: all three connections" "desk,lab (view only, paste allowed),rainier (RDP remote login)" \
   "$(q "SELECT string_agg(connection_name, ',' ORDER BY connection_name) FROM guacamole_connection")"
 check "example: read-only kept" true "$(p 'lab (view only, paste allowed)' read-only)"
 export CONNECTIONS="$work/c.json"

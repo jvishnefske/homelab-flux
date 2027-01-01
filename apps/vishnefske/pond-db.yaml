@@ -45,7 +45,7 @@
 #                    both ways off, no SFTP, no audio, no drive, no printing,
 #                    no up/download, and no recording (no recording-path). The
 #                    file is read with \copy into a temp table, never pasted
-#                    into SQL text, and psql runs with terse errors, so a VNC
+#                    into SQL text, and psql runs with terse errors, so a VNC or RDP
 #                    password cannot end up in an error message or the log.
 apiVersion: v1
 kind: ConfigMap
@@ -148,10 +148,16 @@ data:
                'enable-audio-input', 'false', 'enable-drive', 'false',
                'enable-printing', 'false', 'disable-download', 'true',
                'disable-upload', 'true')
+             || CASE WHEN coalesce(c->>'protocol', 'vnc') = 'rdp'
+                     -- RDP: no NLA (GNOME's server has a self-signed certificate), no wallpaper, resize with the browser
+                     THEN jsonb_build_object('security', 'any', 'ignore-cert', 'true',
+                                             'enable-wallpaper', 'false', 'resize-method', 'display-update')
+                     ELSE '{}'::jsonb END
              || coalesce(c->'parameters', '{}'::jsonb)
              || jsonb_strip_nulls(jsonb_build_object(
-                  'hostname', c->>'hostname', 'port', coalesce(c->>'port', '5900'),
-                  'password', c->>'password')) AS params
+                  'hostname', c->>'hostname',
+                  'port', coalesce(c->>'port', CASE WHEN coalesce(c->>'protocol', 'vnc') = 'rdp' THEN '3389' ELSE '5900' END),
+                  'username', c->>'username', 'password', c->>'password')) AS params
       FROM jsonb_array_elements(
         (SELECT string_agg(line, E'\n' ORDER BY n) FROM raw)::jsonb -> 'connections') AS c;
     DO $$
@@ -162,8 +168,8 @@ data:
       IF EXISTS (SELECT FROM want GROUP BY name HAVING count(*) > 1) THEN
         RAISE EXCEPTION 'pond-connections.json: connection names must be unique';
       END IF;
-      IF EXISTS (SELECT FROM want WHERE protocol <> 'vnc') THEN
-        RAISE EXCEPTION 'pond-connections.json: only protocol vnc (guacd may only reach VNC ports)';
+      IF EXISTS (SELECT FROM want WHERE protocol NOT IN ('vnc', 'rdp')) THEN
+        RAISE EXCEPTION 'pond-connections.json: only protocol vnc or rdp (guacd may only reach VNC and RDP ports)';
       END IF;
     END $$;
     -- The file is the whole truth: no groups, nothing it does not name, no

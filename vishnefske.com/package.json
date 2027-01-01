@@ -1,0 +1,21 @@
+{
+  "name": "vishnefske.com",
+  "private": true,
+  "description": "Checks for the Node services (admin, pomodoro). The services themselves have no npm dependencies; these are the linter and the formatter only.",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test admin/app/*.test.js pomodoro/app/*.test.js",
+    "lint": "eslint . --max-warnings=0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "prettier": "3.10.2"
+  }
+}
