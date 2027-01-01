@@ -12,7 +12,9 @@ the site depends on are driven over HTTP:
 - `mwctl auth login` (the public client's device grant) completes, and with
   MW_AUTH_AUDIENCE=admin its access token carries aud admin, which the admin
   console's enrolment check requires (vishnefske.com/admin/app/server.js,
-  enrollRefusal) -- checked through Dex's introspection, as admin does it.
+  enrollRefusal) -- checked through Dex's introspection, as admin does it;
+- the fbot-stream proxy (fbot-stream/proxy.py, the real code) finds Dex by
+  discovery, logs the owner in through it and refuses anyone else.
 
 Needs python3 with PyYAML and the Dex binary: DEX_BIN, or `crane` on PATH to
 extract it from the image dex.yaml pins. `just dex-test`; CI job `dex`.
@@ -276,6 +278,59 @@ def enroll_refusal(c, issuer):
     return None
 
 
+def fbot_stream_login(issuer, secret, owner):
+    """fbot-stream/proxy.py, in this process, against this Dex: /auth/login,
+    Dex's redirects, then the callback. Returns (status of the callback, its
+    Set-Cookie names)."""
+    import http.client
+    import http.cookiejar
+    import threading
+
+    sys.path.insert(0, str(HERE / "fbot-stream"))
+    import proxy
+
+    proxy.Handler.log_message = lambda *a: None
+    cfg = proxy.Config.from_env(
+        {
+            "PUBLIC_URL": f"https://fbot.{SITE_HOST}",
+            "OWNER_EMAIL": owner,
+            "OIDC_ISSUER": issuer,
+            "OIDC_CLIENT_ID": "fbot-stream",
+            "OIDC_CLIENT_SECRET": secret,
+            "SESSION_SECRET": secrets.token_hex(16),
+            "BACKEND_URL": "http://127.0.0.1:9",
+        }
+    )
+    server = proxy.make_server(cfg, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def get(path, cookie=""):
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+        conn.request("GET", path, headers={"Cookie": cookie} if cookie else {})
+        res = conn.getresponse()
+        res.read()
+        conn.close()
+        return res
+
+    try:
+        res = get("/auth/login")
+        if res.status != 302:
+            return res.status, []
+        login = res.getheader("Set-Cookie").split(";")[0]
+        _, landed, body = follow(
+            res.getheader("Location"), issuer, http.cookiejar.CookieJar()
+        )
+        callback = f"https://fbot.{SITE_HOST}/auth/callback?"
+        if not landed.startswith(callback):
+            return f"ended at {landed}: {body[:200]}", []
+        res = get(landed.removeprefix(f"https://fbot.{SITE_HOST}"), login)
+        names = [c.split("=", 1)[0] for c in res.msg.get_all("Set-Cookie") or []]
+        return res.status, names
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def main():
     work = pathlib.Path(tempfile.mkdtemp(prefix="dex-test-"))
     proc = None
@@ -404,6 +459,23 @@ def main():
                 status in (400, 401),
                 str(status),
             )
+
+        status, cookies = fbot_stream_login(
+            issuer, client_secrets["fbot-stream"], OWNER
+        )
+        check(
+            "fbot-stream's proxy logs the owner in through Dex (discovery, PKCE)",
+            status == 302 and "__Host-fbot_session" in cookies,
+            f"{status} {cookies}",
+        )
+        status, cookies = fbot_stream_login(
+            issuer, client_secrets["fbot-stream"], "someone@else.example"
+        )
+        check(
+            "fbot-stream's proxy refuses a Dex login that is not the owner's",
+            status == 403 and "__Host-fbot_session" not in cookies,
+            f"{status} {cookies}",
+        )
 
         tok, err = device_grant(
             issuer, "openid email offline_access audience:server:client_id:admin"

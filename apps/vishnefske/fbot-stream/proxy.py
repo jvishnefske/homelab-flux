@@ -1,21 +1,23 @@
-"""fbot-stream: an owner-only, Keycloak-gated reverse proxy for one live HLS stream.
+"""fbot-stream: an owner-only, OIDC-gated (Dex) reverse proxy for one live HLS stream.
 
 The factorio-bot host serves its screen as HLS over plain HTTP on the LAN
 (live/stream.py in jvishnefske/factorio-bot). That server has no login, so
 nothing but this proxy is allowed to reach it from the internet. The proxy:
 
-- logs the owner in through Keycloak (OIDC authorization-code flow with PKCE
-  S256, state and nonce; confidential client `fbot-stream`, realm
-  `vishnefske`), the same way pomodoro and admin do, and lets in only the
-  owner (the ID token's verified e-mail must be OWNER_EMAIL);
+- logs the owner in through the OIDC provider at OIDC_ISSUER (Dex on this
+  site: authorization-code flow with PKCE S256, state and nonce; confidential
+  client `fbot-stream`), the same way pomodoro and admin do, and lets in only
+  the owner (the ID token's verified e-mail must be OWNER_EMAIL). The
+  provider's endpoints come from its discovery document
+  (<issuer>/.well-known/openid-configuration), fetched at the first login;
 - keeps the login in an HMAC-signed, HttpOnly, Secure, SameSite=Lax cookie
   (keyed on SESSION_SECRET), with an expiry inside the signed payload;
 - forwards, for a valid session only, GET/HEAD of exactly `/`, `/stream.m3u8`
   and `/<name>.ts` to BACKEND_URL, streaming the answer through. Nothing else
   is ever forwarded, and nothing from the browser except a Range header.
 
-The ID token's signature is not re-verified: it comes straight from Keycloak's
-token endpoint over TLS in answer to our client secret, which OpenID Connect
+The ID token's signature is not re-verified: it comes straight from the
+provider's token endpoint over TLS in answer to our client secret, which OpenID Connect
 Core 3.1.3.7 accepts in place of a signature check. iss, aud, exp and nonce
 are checked.
 
@@ -40,7 +42,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SESSION_COOKIE = "__Host-fbot_session"
 LOGIN_COOKIE = "__Host-fbot_login"
-LOGIN_TTL = 600  # seconds the browser has to get through Keycloak
+LOGIN_TTL = 600  # seconds the browser has to get through the login provider
 SEGMENT = re.compile(r"/[A-Za-z0-9_-]{1,64}\.ts")
 FORWARD_PATHS = ("/", "/stream.m3u8")
 # Response headers the browser's player needs; everything else is dropped.
@@ -60,15 +62,13 @@ class Config:
         self,
         public_url: str,
         owner_email: str,
-        keycloak_url: str,
-        realm: str,
+        oidc_issuer: str,
         client_id: str,
         client_secret: str,
         session_secret: str,
         backend_url: str,
         session_ttl: int = 24 * 3600,
         upstream_timeout: float = 10.0,
-        oidc_issuer: str = "",
     ):
         if not owner_email:
             raise ValueError("OWNER_EMAIL is empty: refusing to run with nobody allowed in")
@@ -76,15 +76,12 @@ class Config:
             raise ValueError("SESSION_SECRET is missing or too short")
         self.public_url = public_url.rstrip("/")
         self.owner_email = owner_email.strip().lower()
-        # A generic issuer (Dex: https://auth.example.org) wins; its endpoints are
-        # <issuer>/auth and <issuer>/token. Without one, the Keycloak realm URL and
-        # its protocol/openid-connect paths.
-        if oidc_issuer:
-            self.issuer = oidc_issuer.rstrip("/")
-            self.endpoint_base = self.issuer
-        else:
-            self.issuer = f"{keycloak_url.rstrip('/')}/realms/{realm}"
-            self.endpoint_base = f"{self.issuer}/protocol/openid-connect"
+        issuer = urllib.parse.urlsplit(oidc_issuer)
+        if issuer.scheme not in ("https", "http") or not issuer.hostname:
+            raise ValueError(f"OIDC_ISSUER must be an http(s) URL, got {oidc_issuer!r}")
+        self.issuer = oidc_issuer.rstrip("/")
+        self.issuer_origin = f"{issuer.scheme}://{issuer.netloc}"
+        self.endpoints: dict | None = None  # filled by discover() at the first login
         self.client_id = client_id
         self.client_secret = client_secret
         self.key = session_secret.encode()
@@ -104,9 +101,7 @@ class Config:
         return cls(
             public_url=env["PUBLIC_URL"],
             owner_email=env.get("OWNER_EMAIL", ""),
-            keycloak_url=env.get("KEYCLOAK_URL", ""),
-            oidc_issuer=env.get("OIDC_ISSUER", ""),
-            realm=env.get("KEYCLOAK_REALM", "vishnefske"),
+            oidc_issuer=env["OIDC_ISSUER"],
             client_id=env.get("OIDC_CLIENT_ID", "fbot-stream"),
             client_secret=env["OIDC_CLIENT_SECRET"],
             session_secret=env.get("SESSION_SECRET", ""),
@@ -171,6 +166,31 @@ def id_token_claims(token: str) -> dict:
     return json.loads(unb64(token.split(".")[1]))
 
 
+def discover(cfg: Config) -> dict:
+    """The provider's authorization and token endpoints, from its discovery document.
+
+    Fetched once and kept. Raises (OSError, ValueError, KeyError) when the
+    document cannot be had or does not describe cfg.issuer: its `issuer` must be
+    ours exactly (OpenID Connect Discovery 4.3), and both endpoints must be on
+    the issuer's own origin, so a wrong document cannot send the browser, or
+    the client secret, anywhere else.
+    """
+    if cfg.endpoints is None:
+        url = f"{cfg.issuer}/.well-known/openid-configuration"
+        with urllib.request.urlopen(url, timeout=10) as res:
+            doc = json.load(res)
+        if not isinstance(doc, dict) or doc.get("issuer") != cfg.issuer:
+            raise ValueError("the discovery document is for another issuer")
+        endpoints = {}
+        for name in ("authorization_endpoint", "token_endpoint"):
+            value = doc[name]
+            if not isinstance(value, str) or not value.startswith(cfg.issuer_origin + "/"):
+                raise ValueError(f"{name} is not on the issuer's origin")
+            endpoints[name] = value
+        cfg.endpoints = endpoints
+    return cfg.endpoints
+
+
 def check_id_token(cfg: Config, claims: dict, nonce: str, now: float | None = None) -> str | None:
     """Why this ID token must not log anyone in, or None when it is the owner's."""
     aud = claims.get("aud")
@@ -182,8 +202,10 @@ def check_id_token(cfg: Config, claims: dict, nonce: str, now: float | None = No
         return "expired"
     if not hmac.compare_digest(str(claims.get("nonce", "")), nonce):
         return "wrong nonce"
-    # Keycloak always sends the claim with the email scope; absent or anything but
-    # true is a refusal, so an owner-only gate never rests on an unchecked address.
+    # Dex always sends the claim with the email scope (its GitHub connector
+    # uses the account's primary e-mail, which GitHub has verified, and sets it
+    # true); absent or anything but true is a refusal, so an owner-only gate
+    # never rests on an unchecked address.
     if claims.get("email_verified") is not True:
         return "e-mail not verified"
     if str(claims.get("email", "")).strip().lower() != cfg.owner_email:
@@ -203,7 +225,7 @@ def exchange_code(cfg: Config, code: str, verifier: str) -> dict:
             "code_verifier": verifier,
         }
     ).encode()
-    req = urllib.request.Request(f"{cfg.endpoint_base}/token", data=form)
+    req = urllib.request.Request(discover(cfg)["token_endpoint"], data=form)
     with urllib.request.urlopen(req, timeout=10) as res:
         return json.load(res)
 
@@ -276,6 +298,11 @@ class Handler(BaseHTTPRequestHandler):
     # -- login
     def login(self):
         cfg = self.cfg
+        try:
+            auth_url = discover(cfg)["authorization_endpoint"]
+        except (OSError, ValueError, KeyError) as exc:
+            sys.stderr.write(f"discovery failed: {exc!r}\n")
+            return self.reply(502, "login is unavailable: the login provider did not answer\n")
         state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
         pending = sign(
             cfg.key,
@@ -294,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             }
         )
         self.redirect(
-            f"{cfg.endpoint_base}/auth?{query}",
+            f"{auth_url}?{query}",
             [cookie(LOGIN_COOKIE, pending, LOGIN_TTL)],
         )
 
@@ -312,7 +339,7 @@ class Handler(BaseHTTPRequestHandler):
             claims = id_token_claims(tokens["id_token"])
         except (OSError, ValueError, KeyError, IndexError) as exc:
             sys.stderr.write(f"token exchange failed: {exc!r}\n")
-            return self.reply(502, "login failed: Keycloak did not answer\n", {"Set-Cookie": done})
+            return self.reply(502, "login failed: the login provider did not answer\n", {"Set-Cookie": done})
         why = check_id_token(cfg, claims, pending["nonce"])
         if why:
             sys.stderr.write(f"login refused: {why}\n")
