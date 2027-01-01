@@ -37,7 +37,7 @@ patches:
       apiVersion: v1
       kind: ConfigMap
       metadata: { name: any }
-  - target: { kind: PersistentVolumeClaim, name: "^(admin-tpm-data|express-.*|gerrit-site|grafana-data|mw-updates-data|pomodoro-data|postgres-data|prometheus-data)$" }
+  - target: { kind: PersistentVolumeClaim, name: "^(admin-tpm-data|express-.*|gerrit-site|gitea-data|grafana-data|mw-updates-data|pomodoro-data|postgres-data|prometheus-data)$" }
     patch: |-
       $patch: delete
       apiVersion: v1

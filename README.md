@@ -132,7 +132,7 @@ through cert-manager, and Traefik routes by host. Manifests are in
 | (apex) `/rust` | EmitRust transpiler frontend, on a VM outside the cluster (hand-set endpoint) | none | `rust.yaml`, routed by `site.yaml` |
 | `auth` | Dex (OIDC provider; runs on the APU2 edge too) | the identity provider for the rest; passwordless: GitHub OAuth only, no password database | `dex.yaml`, `dex-secrets.yaml`, [DEX.md](apps/vishnefske/DEX.md) |
 | `git` | Gerrit | Dex (OIDC) | `gerrit.yaml` |
-| `git2` | Gitea: **disabled** (not in `kustomization.yaml`; `gitea.yaml` is kept to re-enable it) | n/a | `gitea.yaml` |
+| `git2` | Gitea: **disabled** (not in `kustomization.yaml`; `gitea.yaml` is kept to re-enable it, `gitea-pvc.yaml` preserves `gitea-data`) | n/a | `gitea.yaml`, `gitea-pvc.yaml` |
 | `aluda` | aluda model editor and simulator: a static egui/wasm bundle, everything runs in the browser | none | `aluda.yaml` |
 | `timer` | Pomodoro timer | Dex (client `pomodoro`), owner only; anyone can watch | `pomodoro.yaml` |
 | `fbot` | the factorio-bot's live run as an HLS stream, proxied from the bot host (192.168.1.148:8097, outside the cluster, hand-set endpoint) | Dex (client `fbot-stream`), owner only; nothing is public | `fbot-stream.yaml`, `fbot-stream-secrets.yaml`, `fbot-stream/` |

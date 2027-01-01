@@ -1,12 +1,6 @@
 # Gitea (git2.${SITE_HOST}). app.ini is generated from GITEA__* env on start.
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: gitea-data
-spec:
-  accessModes: [ReadWriteOnce]
-  resources: { requests: { storage: 10Gi } }
----
+# Its PersistentVolumeClaim (gitea-data) lives in gitea-pvc.yaml so it stays
+# preserved while this file is omitted from kustomization.yaml.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -1,0 +1,13 @@
+# Gitea's repository volume (10Gi), kept in kustomization.yaml while Gitea is
+# disabled so Flux's `prune: true` (clusters/homelab/apps.yaml) does not delete
+# the PVC and its local-path PV when the full cluster reconciles.
+# `prune: disabled` also protects it if this manifest is removed later.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gitea-data
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 10Gi } }
