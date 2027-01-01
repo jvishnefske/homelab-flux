@@ -1,0 +1,6 @@
+# Generated from secrets/recipients.txt by scripts/secrets.py sops-config.
+# Do not edit by hand; update secrets/recipients.txt and run `just secrets-recipients`.
+creation_rules:
+  - path_regex: (^|/)secrets/[^/]+/[^/]+\.sops\.yaml$
+    encrypted_regex: ^(data|stringData)$
+    age: REPLACE_WITH_CLUSTER_AGE_PUBLIC_KEY,REPLACE_WITH_RECOVERY_AGE_PUBLIC_KEY

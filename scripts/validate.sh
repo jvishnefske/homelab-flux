@@ -6,8 +6,8 @@
 # shell script -- the ones carried in a ConfigMap and the repository's own --
 # run the offline tests, check that the Flux ClusterRoles have no wildcard
 # RBAC, and syntax-check the Ansible playbook. Needs kustomize,
-# kubeconform, shellcheck, jq, python3 with PyYAML and ansible-playbook
-# (with ansible/requirements.yml) on PATH.
+# kubeconform, shellcheck, jq, sops, age, python3 with PyYAML and
+# ansible-playbook (with ansible/requirements.yml) on PATH.
 #
 #   scripts/validate.sh            # from anywhere in the checkout
 set -euo pipefail
@@ -48,8 +48,10 @@ while IFS=$'\t' read -r name path sub; do
   else
     cp "$out.raw" "$out"
   fi
+  unsops="$work/$name.unsops.yaml"
+  python3 "$repo/scripts/secrets.py" unsops < "$out" > "$unsops" || { status=1; continue; }
   kubeconform -strict -summary -ignore-missing-schemas \
-    -schema-location default -schema-location "$catalog" "$out" || status=1
+    -schema-location default -schema-location "$catalog" "$unsops" || status=1
   if [[ "$path" = ./overlays/edge/apps ]]; then
     $subst objects < "$out" | sort > "$work/edge-apps.objects"
     grep -v '^#' "$repo/overlays/edge/allowed-objects.txt" | sort > "$work/edge-apps.allowed"
@@ -212,6 +214,12 @@ echo "== cloudflare scripts against a stub curl"
 # exactly what the script writes.
 echo "== Flux ClusterRoles: explicit RBAC"
 python3 "$repo/scripts/flux-rbac-explicit.py" check || status=1
+
+echo "== secrets: SOPS encryption only under secrets/"
+python3 "$repo/scripts/secrets.py" --repo "$repo" lint || status=1
+
+echo "== secrets tooling tests"
+python3 -B -m unittest discover -s "$repo/scripts" -p 'secrets_test.py' || status=1
 
 echo "== ansible/cluster.yml"
 (cd "$repo/ansible" && ansible-playbook --syntax-check cluster.yml) || status=1
