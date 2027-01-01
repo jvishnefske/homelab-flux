@@ -149,11 +149,11 @@ sys.exit(1 if bad else 0)
 PY
 fi
 
-# Shell scripts that live in a ConfigMap and are run by a Job (keycloak-config,
+# Shell scripts that live in a ConfigMap and are run by a Job (dex-secrets,
 # admin-secrets, express-secrets, ...). They are the part of this repo that
 # actually executes, and nothing else here looks at them: a typo reaches the
-# cluster as a failed Job, and in keycloak-config's case as a realm that
-# cannot be signed in to. shellcheck at its default severity, warnings and all.
+# cluster as a failed Job, and in dex-secrets' case as clients nobody can
+# sign in with. shellcheck at its default severity, warnings and all.
 echo "== shellcheck: scripts carried in ConfigMaps"
 mkdir -p "$work/sh"
 python3 - "$repo" "$work/sh" <<'PY'
@@ -198,7 +198,7 @@ else
 fi
 
 # The Python that runs in the cluster (stdlib only, in a stock image): its
-# own tests, against a fake Keycloak and a fake backend, over real sockets.
+# own tests, against a fake Dex and a fake backend, over real sockets.
 echo "== fbot-stream proxy tests"
 python3 -B -m unittest discover -s "$repo/apps/vishnefske/fbot-stream" || status=1
 
@@ -212,6 +212,18 @@ echo "== cloudflare scripts against a stub curl"
 # exactly what the script writes.
 echo "== Flux ClusterRoles: explicit RBAC"
 python3 "$repo/scripts/flux-rbac-explicit.py" check || status=1
+
+# Keycloak is deleted (apps/vishnefske/DEX.md). Nothing may build, deploy or
+# configure it again: the name may appear only in the migration notes listed
+# here (and in this check).
+echo "== no Keycloak outside the migration notes"
+mentions=$(cd "$work/src" && grep -rIli --exclude-dir=node_modules keycloak . | sed 's|^\./||' | sort |
+  grep -vxF -e apps/vishnefske/DEX.md -e apps/vishnefske/SECRETS.md \
+    -e apps/vishnefske/postgres.yaml -e scripts/validate.sh || true)
+if [[ -n $mentions ]]; then
+  while read -r f; do echo "   mentions Keycloak: $f"; done <<<"$mentions"
+  status=1
+fi
 
 echo "== ansible/cluster.yml"
 (cd "$repo/ansible" && ansible-playbook --syntax-check cluster.yml) || status=1

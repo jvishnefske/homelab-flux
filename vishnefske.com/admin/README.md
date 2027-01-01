@@ -20,7 +20,7 @@ Kubernetes namespace, and the Wyse signs certificates for it.
 
 A board makes its own key on its secure chip (the middleware `SecureChip`
 trait: a key file, or a TPM through PKCS#11) and answers `sys/cert/csr`.
-`just provision` sends that CSR here with the operator's Keycloak token, this
+`just provision` sends that CSR here with the operator's Dex token, this
 server signs it with the mesh CA key on the TPM, and the board installs the
 chain (`sys/cert/install`). No private key passes through here.
 
@@ -31,15 +31,16 @@ goes through that trait.
 **Operator side** (middleware repo; no hostname is stored there):
 
 ```sh
-export MW_AUTH_ISSUER=https://auth.<SITE_HOST>/realms/vishnefske
+export MW_AUTH_ISSUER=https://auth.<SITE_HOST>
+export MW_AUTH_AUDIENCE=admin
 export MW_ADMIN_URL=https://admin.<SITE_HOST>
 export MW_ZENOH_ROUTER=tls/mesh.updates.<SITE_HOST>:443
 mwctl auth login        # once: prints a URL and a code to approve in a browser
 just provision          # enrols each Linux board through /api/enroll
 ```
 
-**Who may enrol.** The token is checked with Keycloak's introspection
-endpoint (this server's client secret). It must be active, from this realm,
+**Who may enrol.** The token is checked with Dex's introspection
+endpoint (this server's client secret). It must be active, from this issuer,
 issued to client `mwctl` (`ENROLL_CLIENT_ID`), carry the audience `admin`
 (`ENROLL_AUDIENCE`), and belong to `OWNER_EMAIL` with a verified email.
 `mw-pki` sets every field of the certificate itself and keeps only the CSR's
@@ -82,7 +83,7 @@ certificate. (`just provision` in the middleware repo does not send it yet.)
 **Limits and logs.** `/api/enroll` is reachable without a session, so each
 client address gets a burst of `ENROLL_RATE_BURST` (default 10) attempts, then
 `ENROLL_RATE_PER_MIN` (default 10) per minute; past that it answers 429 before
-asking Keycloak. The address is the TCP peer, unless the peer is listed in
+asking Dex. The address is the TCP peer, unless the peer is listed in
 `TRUSTED_PROXY` (comma-separated addresses or CIDRs, e.g. the Traefik pods'
 range): then it is the rightmost `X-Forwarded-For` entry, the one Traefik
 added. Leave `TRUSTED_PROXY` empty unless every request reaches the pod through
@@ -95,12 +96,14 @@ issued certificate (`cert_enrolled`) names the CN, the profile and the serial,
 and is written as soon as `mw-pki` returns, before the request list is saved;
 a refusal by the CA (`enroll_failed`) names the CN and the profile too.
 
-**Keycloak setup** (realm `vishnefske`):
+**Dex setup** (homelab-flux `apps/vishnefske/dex.yaml`):
 
-1. Client `mwctl`: public (client authentication off), standard flow off,
-   **OAuth 2.0 Device Authorization Grant on**.
-2. On `mwctl`, a mapper of type *Audience* that adds `admin` to the access
-   token, so tokens for `mwctl` are accepted here and nowhere else by mistake.
+1. Client `mwctl`: public, with `/device/callback` among its redirect URIs, for
+   the device grant `mwctl auth login` uses.
+2. Client `admin` lists `mwctl` in `trustedPeers`, so `mwctl` may ask for the
+   scope `audience:server:client_id:admin` (`MW_AUTH_AUDIENCE=admin`) and its
+   access token then carries `aud` `[admin, mwctl]`. Tokens without that
+   audience are refused here.
 3. The `admin` client (confidential, already used for the console login) needs
    nothing more: introspection uses its secret.
 
@@ -299,14 +302,10 @@ whose self-signature does not verify, whose subject is not exactly one RDN
 After signing it checks that the certificate is `CN=<id>,OU=device` for the
 CSR's public key.
 
-## Dex or any OIDC provider
+## The OIDC provider (Dex)
 
-Set `OIDC_ISSUER` (for example `https://auth.vishnefske.com`, trailing slash dropped) to use Dex or
-another provider instead of Keycloak. It is the `iss` the ID token and the introspection result must
-carry, and it wins over `KEYCLOAK_URL` and `KEYCLOAK_REALM` when both are set. Without it nothing
-changes: the Keycloak realm URL and its `protocol/openid-connect` paths are used.
-
-The endpoints default to Dex's layout, with no `/realms` and no `protocol/openid-connect`:
+`OIDC_ISSUER` (default `https://auth.vishnefske.com`, trailing slash dropped) is the issuer: the
+`iss` the ID token and the introspection result must carry. The endpoints default to Dex's layout:
 
 | Endpoint | Default | Override |
 | -------- | ------- | -------- |
@@ -314,33 +313,30 @@ The endpoints default to Dex's layout, with no `/realms` and no `protocol/openid
 | token | `${OIDC_ISSUER}/token` | `OIDC_TOKEN_URL` |
 | introspection | `${OIDC_ISSUER}/token/introspect` | `OIDC_INTROSPECT_URL` |
 
-In Dex, register a static client `admin` (id `OIDC_CLIENT_ID`, secret `OIDC_CLIENT_SECRET`) with the
-redirect URI `https://admin.<SITE_HOST>/auth/callback`. Dex puts the client id in `aud` and may omit
-`azp`; that is accepted when `aud` is exactly the client. The owner check still needs `email` and
-`email_verified: true` in the ID token, which Dex takes from its connector (GitHub, for one).
+Dex has a static client `admin` (id `OIDC_CLIENT_ID`, secret `OIDC_CLIENT_SECRET`) with the redirect
+URI `https://admin.<SITE_HOST>/auth/callback`. Dex puts the client id in `aud` and may omit `azp`;
+that is accepted when `aud` is exactly the client. The owner check needs `email` and
+`email_verified: true` in the ID token, which Dex takes from its GitHub connector (the account's
+primary e-mail). Dex answers introspection (RFC 7662) with `email`, `email_verified` and `azp` under
+`ext`; the server reads them from there.
 
-Enrolment (`POST /api/enroll`) needs the introspection endpoint, so Dex must have token
-introspection enabled and the `admin` client must be allowed to call it.
+## Login and Grafana
 
-## Keycloak and Grafana
-
-- Keycloak client `admin` (confidential), redirect
+- Dex client `admin` (confidential), redirect
   `https://admin.<SITE_HOST>/auth/callback`. Only `OWNER_EMAIL` with a verified
-  email gets in. The login uses PKCE (S256) and a nonce; you can set the
-  client's *Proof Key for Code Exchange Code Challenge Method* to `S256` so
-  Keycloak requires it. The callback refuses an ID token whose `iss` is not the
-  realm, whose `aud` lacks `admin` (or whose `azp` is another client), that has
-  expired, or whose `nonce` is not this login's.
-- When Keycloak refuses the authorization request itself it redirects to the
+  email gets in. The login uses PKCE (S256) and a nonce. The callback refuses an
+  ID token whose `iss` is not the issuer, whose `aud` lacks `admin` (or whose
+  `azp` is another client), that has expired, or whose `nonce` is not this
+  login's.
+- When the provider refuses the authorization request itself it redirects to the
   callback with `error` and no code (RFC 6749 4.1.2.1). The page then names that
   error code — "Sign-in was refused by the identity provider (invalid_scope)" —
-  and the server logs the code and whether the state matched. A scope the client
-  does not allow shows up as `invalid_scope`: check the `admin` client's
-  optional/default client scopes (`openid`, `email`, `profile`). Only the code is
-  shown, never Keycloak's `error_description`, which comes through the browser.
-- Keycloak client `grafana` (confidential), redirect
+  and the server logs the code and whether the state matched. Only the code is
+  shown, never the provider's `error_description`, which comes through the
+  browser.
+- Dex client `grafana` (confidential), redirect
   `https://grafana.<SITE_HOST>/login/generic_oauth`. The owner gets the Admin
-  role, and other Keycloak users get Viewer.
+  role; anyone else gets no role and is refused.
 - Grafana runs in the cluster (`apps/vishnefske/monitoring.yaml`). Its dashboard
   is `apps/vishnefske/grafana/pubsub.json`, uid `pubsub`. Panels 1 to 4 are
   embedded in the console.
@@ -355,11 +351,12 @@ PORT=8080 PUBLIC_URL=http://localhost:8080 OWNER_EMAIL=you@example.com \
 ```
 
 Without a NATS monitor the channels page shows "unavailable" and the rest still
-works. Login needs a Keycloak client that allows the local callback.
+works. Login needs an OIDC client that allows the local callback (a local Dex,
+for example the config homelab-flux's `apps/vishnefske/dex-test.py` runs).
 
 ## Tests
 
-No npm and no network: the tests bring their own fake Keycloak, NATS monitor,
+No npm and no network: the tests bring their own fake Dex, NATS monitor,
 mw-pki, console and edge-ca, and make keys and CSRs with the `openssl` CLI.
 
 ```sh

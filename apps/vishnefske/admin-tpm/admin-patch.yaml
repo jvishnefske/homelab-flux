@@ -33,7 +33,7 @@ spec:
             # outright, so the mesh router cannot be issued a certificate at
             # all. The allowlist decides, not the request: a name the caller
             # asks for that is not here is refused, however well-formed the
-            # CSR and whoever the Keycloak token belongs to.
+            # CSR and whoever the Dex token belongs to.
             #
             # Only the public name belongs here. Nothing inside the cluster
             # dials the mesh router over tls/: both paths to it come through

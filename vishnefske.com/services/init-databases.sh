@@ -38,7 +38,6 @@ EOSQL
 }
 
 # Create databases for each service
-create_db_and_user "${KEYCLOAK_DB_NAME:-keycloak}" "${KEYCLOAK_DB_USER:-keycloakuser}" "${KEYCLOAK_DB_PASSWORD:-kcpass}"
 create_db_and_user "${GITEA_DB_NAME:-gitea}" "${GITEA_DB_USER:-gituser}" "${GITEA_DB_PASSWORD:-giteapass}"
 create_db_and_user "${GERRIT_DB_NAME:-gerritdb}" "${GERRIT_DB_USER:-gerrituser}" "${GERRIT_DB_PASSWORD:-gerritpass}"
 create_db_and_user "${NEXTCLOUD_DB_NAME:-nextcloud}" "${NEXTCLOUD_DB_USER:-ncuser}" "${NEXTCLOUD_DB_PASSWORD:-ncpass}"

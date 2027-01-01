@@ -82,7 +82,7 @@ restore_databases() {
     fi
 
     # List of databases to restore
-    databases=("keycloak" "gitea" "gerritdb" "nextcloud")
+    databases=("gitea" "gerritdb" "nextcloud")
 
     for db in "${databases[@]}"; do
         DB_FILE=$(find "$BACKUP_PATH/databases" -name "${db}_*.sql.gz" | head -n 1)
@@ -115,10 +115,10 @@ restore_volumes() {
 
     # Stop all services except postgres_db to safely restore volumes
     log_warn "Stopping services to safely restore volumes..."
-    docker-compose -f "$COMPOSE_FILE" stop keycloak gitea gerrit
+    docker-compose -f "$COMPOSE_FILE" stop gitea gerrit
 
     # List of volumes to restore
-    volumes=("jenkins_data" "gerrit_data" "gitea_data" "nextcloud_data" "keycloak_data" "postgres_data")
+    volumes=("jenkins_data" "gerrit_data" "gitea_data" "nextcloud_data" "postgres_data")
 
     for volume in "${volumes[@]}"; do
         VOLUME_FILE=$(find "$BACKUP_PATH/volumes" -name "${volume}_*.tar.gz" | head -n 1)

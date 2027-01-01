@@ -3,16 +3,11 @@
 # re-applied on every start, so the env is the source of truth.
 #
 # env: CANONICAL_WEB_URL    https://git.example.com/
-#      OAuth login, one of:
-#        DEX_URL            https://auth.example.com   (Dex issuer; wins if set)
-#        KEYCLOAK_URL + KEYCLOAK_REALM
+#      DEX_URL              https://auth.example.com   (the Dex issuer: OAuth login)
 #      OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET
 #      JAVA_OPTS            optional, e.g. -Xmx512m
 : "${GERRIT_SITE:?}" "${GERRIT_WAR:?}" "${GERRIT_VERSION:?}" "${CANONICAL_WEB_URL:?}"
-: "${OAUTH_CLIENT_ID:?}" "${OAUTH_CLIENT_SECRET:?}"
-if [ -z "${DEX_URL:-}" ]; then
-  : "${KEYCLOAK_URL:?set DEX_URL or KEYCLOAK_URL}" "${KEYCLOAK_REALM:?}"
-fi
+: "${DEX_URL:?}" "${OAUTH_CLIENT_ID:?}" "${OAUTH_CLIENT_SECRET:?}"
 site=$GERRIT_SITE
 export HOME=$site/home
 mkdir -p "$HOME"
@@ -28,26 +23,20 @@ install -m 0644 "$GERRIT_OAUTH_JAR" "$site/plugins/oauth.jar"
 chmod 600 "$site/etc/secure.config"
 cfg() { git config -f "$site/etc/gerrit.config" "$@"; }
 sec() { git config -f "$site/etc/secure.config" "$@"; }
-if [ -n "${DEX_URL:-}" ]; then
-  oauth=plugin.gerrit-oauth-provider-dex-oauth
-else
-  oauth=plugin.gerrit-oauth-provider-keycloak-oauth
-fi
+oauth=plugin.gerrit-oauth-provider-dex-oauth
 cfg gerrit.canonicalWebUrl "$CANONICAL_WEB_URL"
 cfg httpd.listenUrl 'proxy-https://*:8080/'
 cfg sshd.listenAddress off
 cfg auth.type OAUTH
 cfg auth.gitBasicAuthPolicy HTTP
-if [ -n "${DEX_URL:-}" ]; then
-  cfg "$oauth.root-url" "$DEX_URL"
-else
-  cfg "$oauth.root-url" "$KEYCLOAK_URL"
-  cfg "$oauth.realm" "$KEYCLOAK_REALM"
-fi
-# Only the selected provider's section is kept, or Gerrit lists both logins.
-for stale in dex keycloak; do
-  [ "plugin.gerrit-oauth-provider-$stale-oauth" = "$oauth" ] || cfg --remove-section "plugin.gerrit-oauth-provider-$stale-oauth" 2>/dev/null || true
-  [ "plugin.gerrit-oauth-provider-$stale-oauth" = "$oauth" ] || sec --remove-section "plugin.gerrit-oauth-provider-$stale-oauth" 2>/dev/null || true
+cfg "$oauth.root-url" "$DEX_URL"
+# Sites that once logged in through another OAuth provider keep its section,
+# and Gerrit would list that login too: drop every provider section but Dex's.
+for section in $(cfg --name-only --get-regexp '^plugin\.gerrit-oauth-provider-.*-oauth\.' 2>/dev/null | sed 's/\.[^.]*$//' | sort -u); do
+  [ "$section" = "$oauth" ] || cfg --remove-section "$section" 2>/dev/null || true
+done
+for section in $(sec --name-only --get-regexp '^plugin\.gerrit-oauth-provider-.*-oauth\.' 2>/dev/null | sed 's/\.[^.]*$//' | sort -u); do
+  [ "$section" = "$oauth" ] || sec --remove-section "$section" 2>/dev/null || true
 done
 cfg "$oauth.client-id" "$OAUTH_CLIENT_ID"
 sec "$oauth.client-secret" "$OAUTH_CLIENT_SECRET"

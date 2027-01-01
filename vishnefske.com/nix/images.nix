@@ -103,19 +103,8 @@ let
     "TPM2_PKCS11_LOG_LEVEL=0"
   ];
 
-  # -------------------------------------------------------- keycloak
-  # Build-time options are baked in with `kc.sh build`; `start --optimized`
-  # then skips the slow augmentation on every start.
-  keycloak = pkgs.keycloak.override {
-    confFile = pkgs.writeText "keycloak.conf" ''
-      db=postgres
-      health-enabled=true
-      cache=local
-    '';
-  };
-
   # --------------------------------------------------------- gerrit
-  # OAuth login (Dex or Keycloak provider, picked by DEX_URL in the entrypoint). Not part of gerrit.war.
+  # OAuth login through Dex (DEX_URL in the entrypoint). Not part of gerrit.war.
   gerritOauth = pkgs.fetchurl {
     url = "https://gerrit-ci.gerritforge.com/job/plugin-oauth-bazel-stable-3.13/1/artifact/bazel-bin/plugins/oauth/oauth.jar";
     hash = "sha256-k1f3PkOb0+k1WQp/QZljKUbOg24mqHUP3hb3JEzXtbk=";
@@ -163,17 +152,6 @@ in
       Entrypoint = [ "postgres-entrypoint" ];
       Env = [ "PGDATA=/var/lib/postgresql/data/pgdata" ];
       ExposedPorts."5432/tcp" = { };
-    };
-  };
-
-  keycloak = mkImage "keycloak" {
-    contents = base ++ (with pkgs; [ gnugrep gnused findutils ]) ++ [
-      keycloak (script "keycloak-entrypoint" ./keycloak-entrypoint.sh)
-    ];
-    config = {
-      Entrypoint = [ "keycloak-entrypoint" ];
-      Env = [ "KC_BUILD=${keycloak}" ];
-      ExposedPorts = { "8080/tcp" = { }; "9000/tcp" = { }; };
     };
   };
 

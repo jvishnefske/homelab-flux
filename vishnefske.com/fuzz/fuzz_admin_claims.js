@@ -48,7 +48,7 @@ function pickedClaims(fdp, nonce) {
   const now = Math.floor(Date.now() / 1000);
   const pick = (values) => fdp.pickValue(values);
   const c = {
-    iss: pick([OIDC_ISSUER, `${OIDC_ISSUER}/`, 'https://evil.test/realms/fuzzrealm', undefined]),
+    iss: pick([OIDC_ISSUER, `${OIDC_ISSUER}/`, 'https://evil.test/other', undefined]),
     aud: pick([
       OIDC_CLIENT_ID,
       [OIDC_CLIENT_ID],

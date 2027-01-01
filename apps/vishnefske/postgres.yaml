@@ -1,6 +1,9 @@
-# One PostgreSQL for keycloak/gitea/gerrit. The image's entrypoint creates
-# each database + owner role from the db-credentials Secret (and resets the
-# passwords from it on every start).
+# One PostgreSQL for gitea (disabled) and gerrit, plus pond's database, which
+# the pond-db Job makes (pond-db.yaml). The image's entrypoint creates each
+# DATABASES entry + owner role from the db-credentials Secret (and resets the
+# passwords from it on every start). It never drops one: the database the
+# removed Keycloak used stays in this volume until the owner drops it
+# (DEX.md).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -34,7 +37,7 @@ spec:
           image: vishnefske/postgres:set-in-kustomization
           imagePullPolicy: Never
           env:
-            - { name: DATABASES, value: "keycloak gitea gerrit" }
+            - { name: DATABASES, value: "gitea gerrit" }
           envFrom:
             - secretRef: { name: db-credentials }
           ports: [{ name: pg, containerPort: 5432 }]

@@ -88,7 +88,7 @@
       // already required a certificate that chains to the mesh ROOT and a CN
       // of the form kd240-<id>, so admission is trust in the root plus
       // enrolment (`mwctl enroll` -> the admin server's POST /api/enroll,
-      // which only the owner's verified Keycloak account may call;
+      // which only the owner's verified Dex account may call;
       // ADMIN-TPM.md). A new board therefore needs no edit here and no pod
       // roll, which an edit would force -- the ConfigMap generator
       // hash-suffixes the name.

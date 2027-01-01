@@ -1,9 +1,10 @@
 # Dex: sign-in for everything on the site
 
-Dex (`auth.<SITE_HOST>`, `dex.yaml`) replaced Keycloak. It is the one OIDC
-provider; its only connector is **GitHub OAuth**. There is no password
-database (`enablePasswordDB: false`) and no password login anywhere: you sign
-in to GitHub (passkey, security key, device prompt) and GitHub vouches for you.
+Dex (`auth.<SITE_HOST>`, `dex.yaml`) is the site's one OIDC provider (it
+replaced Keycloak, which is deleted: see the end of this file). Its only
+connector is **GitHub OAuth**. There is no password database
+(`enablePasswordDB: false`) and no password login anywhere: you sign in to
+GitHub (passkey, security key, device prompt) and GitHub vouches for you.
 
 Storage is SQLite on the 100Mi volume `dex-data`. It runs on the edge node
 (apu2) next to the admin console, and the edge build includes both
@@ -22,7 +23,7 @@ account's **primary, verified** e-mail must equal it.
 | grafana | `ROLE_ATTRIBUTE_PATH` + `ROLE_ATTRIBUTE_STRICT`: anyone else is refused |
 | pond | oauth2-proxy's e-mail file (`pond-owner`) |
 | express | policy grant `email:<owner>` (was group `express-admins`); others get `public/**` subscribe only |
-| gerrit | the oauth plugin's `dex` provider (`DEX_URL`); first account to log in is administrator. Needs the image from vishnefske.com PR #11. Wyse only |
+| gerrit | the oauth plugin's `dex` provider (`DEX_URL`); first account to log in is administrator. Needs the image from vishnefske.com PR #11 (its entrypoint now requires `DEX_URL`). Wyse only |
 
 ## Your steps (once)
 
@@ -49,13 +50,6 @@ account's **primary, verified** e-mail must equal it.
 The client secrets (`dex-clients`) are made in the cluster by the `dex-secrets`
 Job; each app's Secret Job copies its own.
 
-## What you lose with Keycloak
-
-Its realm, users, groups and passkeys. Nothing to export: there was one owner
-user. Your GitHub account replaces it. Also gone: the Keycloak `mwctl` device
-flow client (now a public Dex client `mwctl`), Keycloak groups and roles
-(`express-admins`, `pond:owner`). The Keycloak and Gitea databases stay in PostgreSQL,
-unused.
 
 ## Gitea
 
@@ -92,6 +86,9 @@ GitHub connector replaced by Dex's mockCallback connector. It checks:
   `aud: [admin, mwctl]`, and Dex's introspection (`POST /token/introspect`,
   `email`, `email_verified`, `azp` under `ext`) passes admin's enrolment
   check; without the audience it is refused.
+- The fbot-stream proxy (`fbot-stream/proxy.py`, the real script) finds Dex
+  through its discovery document, logs the owner in through it, and refuses
+  a login that is not the owner's.
 
 Dex's introspection endpoint does not authenticate the caller (a wrong
 client secret still gets an answer). Admin only reads it, so this exposes
@@ -99,3 +96,30 @@ nothing admin relies on, but any holder of a token can introspect it.
 
 Not tested here: the real GitHub login, certificate issuance, and the apps
 themselves against Dex on the cluster.
+
+## Keycloak: deleted (migration notes)
+
+Keycloak was removed from this repository entirely (its manifests, the
+`keycloak-config` Job, its image, the `keycloak` entry in postgres's
+`DATABASES` and in `db-credentials`). Its realm, users, groups and passkeys
+were not migrated: there was one owner user, and the GitHub account replaces
+it. Also gone: its `mwctl` device flow client (now the public Dex client
+`mwctl`) and its groups and roles (`express-admins`, `pond:owner`).
+
+Merging that deletes, through Flux's prune, what Flux applied: the `keycloak`
+Deployment, Service and Ingress, and the `keycloak-config` Job, ConfigMap,
+ServiceAccount, Role and RoleBinding. Keycloak ran only on the Wyse (the full
+cluster); the edge never had it. Flux does **not** delete what it never
+applied. Left for the owner to delete by hand on the Wyse, once sure:
+
+- Secrets `keycloak` (bootstrap admin) and `keycloak-realm` (the realm
+  import), which the ansible playbook made, and `google-oauth` (Keycloak's
+  Google login), which `just google-oauth` made;
+- Secret `keycloak-tls` (cert-manager does not delete a certificate's Secret
+  when the Ingress goes);
+- the `keycloak` database and role in PostgreSQL (`postgres-data`); postgres's
+  entrypoint creates databases but never drops one;
+- `KEYCLOAK_DB_*`, `KC_BOOTSTRAP_ADMIN_*` in `ansible/secrets.env` and
+  `vishnefske-realm.json` in the secrets dir: the playbook no longer reads
+  them.
+

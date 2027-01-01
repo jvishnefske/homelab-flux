@@ -1,8 +1,8 @@
 # Gerrit (git.${SITE_HOST}), OAuth login through Dex (auth.${SITE_HOST}) via the
 # oauth plugin's dex provider (DEX_URL; client `gerrit`, secret from dex-clients).
-# Needs the vishnefske/gerrit image built from vishnefske.com with DEX_URL
-# support (PR #11): bump the tag in kustomization.yaml to that build before
-# this reaches the Wyse; older images ignore DEX_URL and still need Keycloak.
+# Needs a vishnefske/gerrit image built from vishnefske.com with DEX_URL
+# support (vishnefske.com PR #11, or this repo's vishnefske.com/): the
+# entrypoint refuses to start without DEX_URL.
 # Gerrit is Wyse-only (not on the edge). It keeps its data in NoteDb on the
 # site volume; it doesn't use the postgres database.
 apiVersion: v1

@@ -16,7 +16,7 @@ resources:
   - pond-secrets.yaml
   - pond-db.yaml
   - postgres.yaml
-  # Dex (auth.), the OIDC provider that replaced Keycloak (DEX.md). Gitea is
+  # Dex (auth.), the site's OIDC provider (DEX.md). Gitea is
   # disabled: gitea.yaml stays in the tree, add it back here to re-enable it.
   - dex.yaml
   - dex-secrets.yaml

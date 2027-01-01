@@ -6,10 +6,10 @@
 #   role + database  POND_DB_{NAME,USER,PASSWORD} from Secret
 #                    db-credentials, created as the PostgreSQL superuser with
 #                    the same SQL the postgres image's entrypoint uses for
-#                    keycloak/gitea/gerrit. Not through postgres.yaml's
+#                    gitea/gerrit. Not through postgres.yaml's
 #                    DATABASES list: that entrypoint runs under `set -u`, so a
 #                    db-credentials without the POND_DB_* keys would
-#                    crash-loop the one PostgreSQL that Keycloak and Gitea
+#                    crash-loop the one PostgreSQL that Gitea and Gerrit
 #                    share. Here a missing key only holds this Job's pod in
 #                    CreateContainerConfigError until the playbook adds it.
 #   schema           001-create-schema.sql from the guacamole image itself

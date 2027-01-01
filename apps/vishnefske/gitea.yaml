@@ -49,7 +49,8 @@ spec:
             - { name: GITEA__server__START_SSH_SERVER, value: "false" }
             - { name: GITEA__repository__ROOT, value: /data/git/repositories }
             - { name: GITEA__security__INSTALL_LOCK, value: "true" }
-            # Accounts only via the Keycloak login source.
+            # Accounts only via an OAuth login source (Dex; gitea is disabled,
+            # see kustomization.yaml, and has none configured).
             - { name: GITEA__service__DISABLE_REGISTRATION, value: "false" }
             - { name: GITEA__service__ALLOW_ONLY_EXTERNAL_REGISTRATION, value: "true" }
             - { name: GITEA__oauth2_client__ENABLE_AUTO_REGISTRATION, value: "true" }

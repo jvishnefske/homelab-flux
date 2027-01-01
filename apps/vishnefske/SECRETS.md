@@ -22,7 +22,7 @@ unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 | Secret | Namespace | Keys | Used by |
 |---|---|---|---|
 | `cluster-vars` | flux-system | `SITE_HOST`, `LETSENCRYPT_EMAIL`, `POMODORO_OWNER_EMAIL` | Flux `postBuild.substituteFrom` |
-| `db-credentials` | vishnefske | `POSTGRES_USER/PASSWORD`, `{KEYCLOAK,GITEA,GERRIT,POND}_DB_{NAME,USER,PASSWORD}` | postgres, pond (its database and role are made by the `pond-db` Job, not by postgres's `DATABASES`) |
+| `db-credentials` | vishnefske | `POSTGRES_USER/PASSWORD`, `{GITEA,GERRIT,POND}_DB_{NAME,USER,PASSWORD}` | postgres, pond (its database and role are made by the `pond-db` Job, not by postgres's `DATABASES`) |
 | `dex-github` | vishnefske | `client-id`, `client-secret` of the owner's GitHub OAuth app; made **by hand** (`kubectl create secret generic`, [DEX.md](DEX.md)), never committed. Until it exists the dex pod waits (`CreateContainerConfigError`) | dex |
 | `dex-clients` | vishnefske | one random client secret per Dex client (`admin`, `express`, `grafana`, `gerrit`, `pond`, `fbot-stream`, `pomodoro`); made in the cluster by the `dex-secrets` Job, only what is missing. Not from `secrets.env` | dex, and the apps' own Secrets below |
 | `nats-config` | vishnefske | `nats-server.conf` | nats |

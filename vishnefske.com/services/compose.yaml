@@ -4,7 +4,6 @@ volumes:
   gerrit_data:
   gitea_data:
   nextcloud_data:
-  keycloak_data:
   postgres_data: # Single volume for the unified database
 
 # --- Services Definitions ---
@@ -24,9 +23,6 @@ services:
       # This is the default database that gets created (can be ignored by apps)
       POSTGRES_DB: defaultdb
       # Pass database credentials to init script
-      KEYCLOAK_DB_NAME: ${KEYCLOAK_DB_NAME:-keycloak}
-      KEYCLOAK_DB_USER: ${KEYCLOAK_DB_USER:-keycloakuser}
-      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-kcpass}
       GITEA_DB_NAME: ${GITEA_DB_NAME:-gitea}
       GITEA_DB_USER: ${GITEA_DB_USER:-gituser}
       GITEA_DB_PASSWORD: ${GITEA_DB_PASSWORD:-giteapass}
@@ -45,66 +41,7 @@ services:
     networks:
       - web
 
-  # 2. Keycloak (Uses unified DB)
-  keycloak:
-    profiles: ["services"]
-    image: quay.io/keycloak/keycloak:23.0
-    container_name: keycloak
-    restart: unless-stopped
-    ports:
-      - "9090:8080" # Temporary direct access while fixing Traefik routing
-    volumes:
-      # Optional volume for realm imports
-      - ./keycloak/imports:/opt/keycloak/data/import/:z
-    environment:
-      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN_USER:-admin}
-      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-kcadmin}
-      KC_DB_URL: jdbc:postgresql://postgres_db:5432/${KEYCLOAK_DB_NAME:-keycloak}
-      KC_DB_USERNAME: ${KEYCLOAK_DB_USER:-keycloakuser}
-      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-kcpass}
-      # Set up the database if it doesn't exist
-      KC_DB: postgres
-      KC_HTTP_PORT: 8080 # Keycloak's default HTTP port
-      KC_HOSTNAME: auth.${HOSTNAME}
-      KC_HOSTNAME_STRICT: "false"
-      KC_PROXY: edge # Keycloak is behind Traefik reverse proxy
-      KC_HTTP_ENABLED: "true"
-      # SMTP Configuration (for email notifications)
-      SMTP_HOST: ${SMTP_HOST}
-      SMTP_PORT: ${SMTP_PORT}
-      SMTP_FROM: ${SMTP_FROM}
-      SMTP_USER: ${SMTP_USER}
-      SMTP_PASSWORD: ${SMTP_PASSWORD}
-      # Azure Entra ID Configuration (for identity provider)
-      AZURE_TENANT_ID: ${AZURE_TENANT_ID}
-      AZURE_CLIENT_ID: ${AZURE_CLIENT_ID}
-      AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET}
-    command:
-      - start-dev
-    depends_on:
-      postgres_db:
-        condition: service_healthy
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "exec 3<>/dev/tcp/localhost/8080 && echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && cat <&3 | grep -q '200 OK'",
-        ]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 60s
-    networks:
-      - web
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.keycloak.rule=Host(`auth.${HOSTNAME}`)"
-      - "traefik.http.routers.keycloak.entrypoints=websecure"
-      - "traefik.http.routers.keycloak.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.keycloak.service=keycloak"
-      - "traefik.http.services.keycloak.loadbalancer.server.port=8080" # Keycloak's web port
-
-  # 3. Gitea (Uses unified DB)
+  # 2. Gitea (Uses unified DB)
   gitea:
     profiles: ["services"]
     image: docker.io/gitea/gitea:latest
@@ -138,7 +75,7 @@ services:
       - "traefik.http.routers.gitea.service=gitea"
       - "traefik.http.services.gitea.loadbalancer.server.port=3000"
 
-  # 4. Gerrit (Uses unified DB)
+  # 3. Gerrit (Uses unified DB)
   gerrit:
     profiles: ["services"]
     image: docker.io/gerritcodereview/gerrit:3.10.8

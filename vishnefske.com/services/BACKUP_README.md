@@ -5,7 +5,7 @@ This directory contains scripts and configuration for backing up and restoring a
 ## Overview
 
 The backup strategy includes:
-- **PostgreSQL database dumps** for all service databases (Keycloak, Gitea, Gerrit, Nextcloud)
+- **PostgreSQL database dumps** for all service databases (Gitea, Gerrit, Nextcloud)
 - **Docker volume backups** for persistent data
 - **Automated cleanup** of old backups
 - **Health checks** to ensure services are running properly
@@ -133,11 +133,6 @@ All services now include health checks:
 - **Interval**: 10s
 - **Start period**: 30s
 
-### Keycloak
-- **Check**: HTTP GET to `/health/ready`
-- **Interval**: 30s
-- **Start period**: 60s
-
 ### Gitea
 - **Check**: HTTP GET to `/api/healthz`
 - **Interval**: 30s
@@ -155,10 +150,10 @@ All services now include health checks:
 docker ps
 
 # Check specific service health
-docker inspect --format='{{json .State.Health}}' keycloak | jq
+docker inspect --format='{{json .State.Health}}' gitea | jq
 
 # View health check logs
-docker logs keycloak | grep health
+docker logs gitea | grep health
 ```
 
 ## Backup Storage Recommendations

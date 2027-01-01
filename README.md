@@ -143,7 +143,7 @@ through cert-manager, and Traefik routes by host. Manifests are in
 | `pubsub` | edge pub/sub: NATS over mutual TLS (TLS passthrough, `:443`) | client certificate from the edge CA | `pubsub.yaml`, [PUBSUB.md](apps/vishnefske/PUBSUB.md) |
 
 In-cluster only: PostgreSQL (`postgres.yaml`, one server for Pond and
-Gerrit (Keycloak's and Gitea's databases are no longer used),
+Gerrit (Gitea's database is unused while Gitea is disabled),
 it also creates a database for Gerrit, which keeps its data
 in NoteDb instead) and Prometheus (`monitoring.yaml`, scrapes the admin
 console's `/metrics` through its Service with a bearer token).

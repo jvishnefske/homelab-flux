@@ -46,7 +46,7 @@ backup_databases() {
     POSTGRES_USER="${POSTGRES_ROOT_USER:-root}"
 
     # List of databases to backup
-    databases=("keycloak" "gitea" "gerritdb" "nextcloud")
+    databases=("gitea" "gerritdb" "nextcloud")
 
     for db in "${databases[@]}"; do
         log_info "Backing up database: $db"
@@ -72,7 +72,7 @@ backup_volumes() {
     mkdir -p "$BACKUP_PATH/volumes"
 
     # List of volumes to backup
-    volumes=("jenkins_data" "gerrit_data" "gitea_data" "nextcloud_data" "keycloak_data" "postgres_data")
+    volumes=("jenkins_data" "gerrit_data" "gitea_data" "nextcloud_data" "postgres_data")
 
     for volume in "${volumes[@]}"; do
         log_info "Backing up volume: $volume"

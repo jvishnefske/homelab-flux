@@ -1,5 +1,5 @@
-# Dex (auth.${SITE_HOST}): the OIDC provider for every login on the site, in
-# place of Keycloak. See DEX.md.
+# Dex (auth.${SITE_HOST}): the OIDC provider for every login on the site.
+# See DEX.md.
 #
 # Passwordless: there is no password database (enablePasswordDB: false). The
 # only connector is GitHub OAuth, so people sign in with whatever GitHub
