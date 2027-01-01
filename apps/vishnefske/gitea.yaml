@@ -21,6 +21,8 @@ spec:
       labels: { app: gitea }
     spec:
       nodeSelector: { kubernetes.io/hostname: wyse }
+      # Gitea never talks to the Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -49,7 +51,8 @@ spec:
             - { name: GITEA__server__START_SSH_SERVER, value: "false" }
             - { name: GITEA__repository__ROOT, value: /data/git/repositories }
             - { name: GITEA__security__INSTALL_LOCK, value: "true" }
-            # Accounts only via the Keycloak login source.
+            # Accounts only via an OAuth login source (Dex; gitea is disabled,
+            # see kustomization.yaml, and has none configured).
             - { name: GITEA__service__DISABLE_REGISTRATION, value: "false" }
             - { name: GITEA__service__ALLOW_ONLY_EXTERNAL_REGISTRATION, value: "true" }
             - { name: GITEA__oauth2_client__ENABLE_AUTO_REGISTRATION, value: "true" }
@@ -74,8 +77,9 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           resources:
-            requests: { cpu: 50m, memory: 128Mi }
-            limits: { memory: 512Mi }
+            # ephemeral-storage: /tmp (the repositories are on gitea-data).
+            requests: { cpu: 50m, memory: 128Mi, ephemeral-storage: 64Mi }
+            limits: { memory: 512Mi, ephemeral-storage: 512Mi }
       volumes:
         - name: data
           persistentVolumeClaim: { claimName: gitea-data }

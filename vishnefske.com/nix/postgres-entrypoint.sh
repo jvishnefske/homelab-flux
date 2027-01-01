@@ -1,7 +1,7 @@
-# PostgreSQL for keycloak/gitea/gerrit (port of services/init-databases.sh).
+# PostgreSQL for gerrit (and gitea) (port of services/init-databases.sh).
 #
 # env: POSTGRES_USER, POSTGRES_PASSWORD   superuser
-#      DATABASES="keycloak gitea gerrit"  one database + owner role each, from
+#      DATABASES="gitea gerrit"           one database + owner role each, from
 #      <NAME>_DB_NAME, <NAME>_DB_USER, <NAME>_DB_PASSWORD (NAME upper-cased)
 #      PGDATA                             set by the image
 # initdb runs on an empty PGDATA. Roles/databases are reconciled on every

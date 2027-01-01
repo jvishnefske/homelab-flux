@@ -2,7 +2,7 @@
 
 [equus-express](https://github.com/jvishnefske/equusferusExpress) is one Rust
 server on one TLS port. Edge devices log in with client certificates, people
-through Keycloak (OIDC), and tools with bearer JWTs. It also terminates
+through Dex (OIDC, GitHub login), and tools with bearer JWTs. It also terminates
 `/zenoh` and `/ros` WebSockets and keeps its keys (RemoteSubtle, CSRs) in a
 PKCS#11 token.
 
@@ -20,8 +20,10 @@ in the Secret: to make a new token (the volume lost), put
 `express.yaml` for one start. Its keys are as safe as that volume. A TPM signer broker would
 still be the stronger backend.
 
-The Secret, the Keycloak client `express` and the group `express-admins`
-(with the owner in it) come from the in-cluster `express-secrets` Job. No
+The Secret (including the Dex client `express`'s secret, copied from
+`dex-clients`) comes from the in-cluster `express-secrets` Job. Dex sends no
+groups (GitHub has none without an org), so the policy names the owner's
+verified e-mail, not a group `express-admins`. No
 `secrets.env` and no files are involved.
 
 ## What is ready
@@ -32,8 +34,8 @@ The Secret, the Keycloak client `express` and the group `express-admins`
 | TLS passthrough | `IngressRouteTCP` on `HostSNI(express.<SITE_HOST>)`, entry point `websecure`, `passthrough: true`; Traefik never terminates the stream, so the device's mTLS handshake reaches equus-express |
 | Server certificate | cert-manager `Certificate` `express` → Secret `express-tls` (Let's Encrypt). Browsers see this certificate, because equus-express terminates TLS itself. The HTTP-01 challenge arrives on :80, which the TCP route doesn't touch |
 | Device CA | the edge CA: `ca.crt` of Secret `pubsub-tls` (`sudo edge-ca` on the Wyse), as `EQUUS_CLIENT_CA`. A device certificate from `sudo edge-ca issue <id>` is `device:<id>` in the policy |
-| OIDC | Keycloak realm `vishnefske`, confidential client `express` with redirect `https://express.<SITE_HOST>/auth/callback` and a `groups` mapper; created by the `express-secrets` Job |
-| Policy | ConfigMap `express-policy`: group `express-admins` gets everything; each `device:*` gets the device API and its own corner of Zenoh; everyone may subscribe to `public/**`; Zenoh's admin space is denied. In the manifest the device variable is written with a doubled dollar, Flux's escape for postBuild substitution |
+| OIDC | Dex (issuer `https://auth.<SITE_HOST>`), static client `express` with redirect `https://express.<SITE_HOST>/auth/callback`; its secret is made by the `dex-secrets` Job. No `groups` claim |
+| Policy | ConfigMap `express-policy`: the owner's verified e-mail gets everything; each `device:*` gets the device API and its own corner of Zenoh; everyone may subscribe to `public/**`; Zenoh's admin space is denied. In the manifest the device variable is written with a doubled dollar, Flux's escape for postBuild substitution |
 | State | volumes `express-data` (device registry) and `express-hsm` (SoftHSM tokens), local-path |
 | Network | NetworkPolicy: TCP 8443 only |
 

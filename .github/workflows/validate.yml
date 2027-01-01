@@ -94,3 +94,23 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: db-test.sh against PostgreSQL 17
         run: nix shell "$NIXPKGS#postgresql_17" "$NIXPKGS#curl" --command apps/vishnefske/pond/db-test.sh
+
+  # dex.yaml's config served by the Dex binary from the image it pins, with a
+  # mock connector in place of GitHub: probes, every client's code flow, the
+  # device grant and admin's enrolment check (apps/vishnefske/dex-test.py).
+  dex:
+    name: dex
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install --only-binary ":all:" pyyaml==6.0.4
+      - name: dex-test.py against the pinned Dex image
+        run: |
+          image=$(grep -oE 'ghcr\.io/dexidp/dex:[^ ]+@sha256:[0-9a-f]{64}' apps/vishnefske/dex.yaml)
+          id=$(docker create "$image")
+          docker cp "$id:/usr/local/bin/dex" "$RUNNER_TEMP/dex"
+          docker rm "$id"
+          DEX_BIN="$RUNNER_TEMP/dex" python3 apps/vishnefske/dex-test.py

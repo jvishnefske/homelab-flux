@@ -2,8 +2,8 @@
 
 A small Pomodoro timer that runs as part of the vishnefske.com edge stack.
 
-- **Owner** (the `OWNER_EMAIL` account) signs in through **Keycloak** (the
-  `vishnefske` realm on `auth.vishnefske.com`, OIDC) and controls the timer:
+- **Owner** (the `OWNER_EMAIL` account) signs in through **Dex** (OIDC, on
+  `auth.vishnefske.com`; Dex signs people in with GitHub) and controls the timer:
   start a focus or break block, pause/resume, reset, set a label ("what are you
   working on"), and adjust focus/break durations.
 - **Anyone** can open `https://timer.vishnefske.com` and watch the live status
@@ -17,33 +17,24 @@ runs straight off the stock `node:20-alpine` image with the source bind-mounted
 ```
 pomodoro/
   app/server.js     the whole app (server + embedded HTML/CSS/JS)
-  app/server.test.js  login/logout tests against a fake Keycloak and Dex
+  app/server.test.js  login/logout tests against a fake Dex
   data/             runtime state (state.json) — gitignored, persisted on the host
   README.md         this file
 ```
 
 ## One-time setup
 
-There are three manual steps: create the Keycloak client, point a DNS record at
+There are three manual steps: register the Dex client, point a DNS record at
 the server, and fill in `.env`. Then deploy.
 
-### 1. Keycloak client
+### 1. Dex client
 
-In the `vishnefske` realm (admin console at `https://auth.vishnefske.com`):
-
-1. **Clients → Create client**
-   - Client type: **OpenID Connect**; Client ID: `pomodoro`.
-   - Client authentication: **On** (confidential client).
-   - Standard flow: **On**. Direct access grants, implicit flow: **Off**.
-2. **Valid redirect URIs** (must match exactly):
-   ```
-   https://timer.vishnefske.com/auth/callback
-   ```
-   Web origins: `https://timer.vishnefske.com`.
-3. **Credentials** tab → copy the **Client secret**.
-4. Make sure the owner user exists under **Users**, has the owner's email
-   address set, and has **Email verified** on. The app only admits a login
-   whose `email_verified` claim is true and whose email matches `OWNER_EMAIL`.
+Dex's clients are static, in the homelab-flux repo (`apps/vishnefske/dex.yaml`,
+client `pomodoro`, redirect URI `https://timer.vishnefske.com/auth/callback`);
+its secret is made in the cluster (`dex-clients`, key `pomodoro`). Dex takes
+the e-mail from the GitHub connector: the owner's GitHub primary e-mail must be
+`OWNER_EMAIL`. The app only admits a login whose `email_verified` claim is true
+and whose email matches `OWNER_EMAIL`.
 
 ### 2. DNS
 
@@ -63,7 +54,7 @@ On the server (or wherever you keep the real `.env`, which is gitignored), add:
 
 ```sh
 POMODORO_OWNER_EMAIL=jvishnefske@gmail.com
-POMODORO_OIDC_CLIENT_SECRET=<from step 1>
+POMODORO_OIDC_CLIENT_SECRET=<the client's secret, step 1>
 POMODORO_SESSION_SECRET=$(openssl rand -hex 32)
 ```
 
@@ -94,8 +85,8 @@ The server's `post-receive` hook runs `docker compose up -d`, which creates the
 
 - **Watch:** anyone opens <https://timer.vishnefske.com>.
 - **Control:** open <https://timer.vishnefske.com/app> → "Owner sign in" →
-  Keycloak login → you land on the control panel. Sessions last 30 days.
-- Any other Keycloak user who signs in is shown a "not authorized" page and
+  Dex (GitHub) login → you land on the control panel. Sessions last 30 days.
+- Anyone else who signs in is shown a "not authorized" page and
   is not given control.
 - **Sign out** is the "sign out" button on the control panel. It is a
   same-origin `POST /logout` (the app checks that `Origin` equals
@@ -107,8 +98,7 @@ The server's `post-receive` hook runs `docker compose up -d`, which creates the
 The login uses the authorization code flow with **PKCE (S256)**, a random
 `state` and an OIDC `nonce`, all kept in a short-lived signed `oauth_state`
 cookie that is cleared on every callback outcome. The ID token from the token
-endpoint must have `iss` = the configured issuer (`OIDC_ISSUER`, or
-`${KEYCLOAK_URL}/realms/${KEYCLOAK_REALM}`), `aud`
+endpoint must have `iss` = the configured issuer (`OIDC_ISSUER`), `aud`
 containing `OIDC_CLIENT_ID` (and `azp` equal to it when present; it may be
 absent only when `aud` is exactly the client), an `exp` in
 the future, the matching `nonce`, `email_verified: true` and the
@@ -118,35 +108,22 @@ the future, the matching `nonce`, `email_verified: true` and the
 which a cross-origin form or `text/plain` request cannot satisfy. `/app` is
 sent with `Content-Security-Policy: frame-ancestors 'none'` and
 `X-Frame-Options: DENY`; the public status page stays embeddable.
-Keycloak supports PKCE without extra client settings;
-to require it, set the client's *Advanced → Proof Key for Code Exchange Code
-Challenge Method* to `S256`.
 
-## Dex or any OIDC provider
+## The OIDC provider
 
-Set `OIDC_ISSUER` (trailing slash ignored) to sign in through any standard OIDC
-provider instead of Keycloak, for example Dex:
-
-```
-OIDC_ISSUER=https://auth.vishnefske.com
-```
-
-The ID token's `iss` must equal this value exactly. The authorization and token
-endpoints default to `${OIDC_ISSUER}/auth` and `${OIDC_ISSUER}/token` (Dex's
-layout, no `/realms/...`); override them with `OIDC_AUTH_URL` / `OIDC_TOKEN_URL`
-if your provider differs. Register the client with the redirect URI
-`${PUBLIC_URL}/auth/callback`. Dex omits `azp` when there is a single audience;
-that is accepted only when `aud` is exactly `OIDC_CLIENT_ID`. When `OIDC_ISSUER`
-is unset, `KEYCLOAK_URL` / `KEYCLOAK_REALM` work exactly as before, and
-`OIDC_ISSUER` wins if both are set.
+`OIDC_ISSUER` (trailing slash ignored; default `https://auth.vishnefske.com`,
+Dex) is the issuer; the ID token's `iss` must equal it exactly. The
+authorization and token endpoints default to `${OIDC_ISSUER}/auth` and
+`${OIDC_ISSUER}/token` (Dex's layout); override them with `OIDC_AUTH_URL` /
+`OIDC_TOKEN_URL` for a provider laid out differently. Dex omits `azp` when
+there is a single audience; that is accepted only when `aud` is exactly
+`OIDC_CLIENT_ID`.
 
 ## Configuration
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `KEYCLOAK_URL` | `https://auth.vishnefske.com` | Public Keycloak base URL |
-| `KEYCLOAK_REALM` | `vishnefske` | Realm to sign in against |
-| `OIDC_ISSUER` | — | Generic OIDC issuer (e.g. Dex); when set it replaces the Keycloak URL/realm |
+| `OIDC_ISSUER` | `https://auth.vishnefske.com` | The OIDC issuer (Dex) |
 | `OIDC_AUTH_URL` | `${OIDC_ISSUER}/auth` | Authorization endpoint override |
 | `OIDC_TOKEN_URL` | `${OIDC_ISSUER}/token` | Token endpoint override |
 | `OIDC_CLIENT_ID` | `pomodoro` | OIDC client ID |
@@ -164,9 +141,10 @@ SESSION_SECRET=dev PUBLIC_URL=http://localhost:8080 PORT=8080 DATA_DIR=./_data \
 # open http://localhost:8080  (status) and http://localhost:8080/app
 ```
 
-Login needs a Keycloak client that allows the local callback. Add
-`http://localhost:8080/auth/callback` as a valid redirect URI on a test client
-(or on `pomodoro` temporarily), and pass its secret as `OIDC_CLIENT_SECRET`.
+Login needs an OIDC client that allows the local callback: a local Dex (for
+example the config `apps/vishnefske/dex-test.py` runs in homelab-flux) with a
+client whose redirect URI is `http://localhost:8080/auth/callback`; point
+`OIDC_ISSUER` at it and pass the client's secret as `OIDC_CLIENT_SECRET`.
 The public status page and the timer logic work without any credentials.
 
 ### Tests
@@ -177,7 +155,7 @@ From the repo root (Node 22, no dependencies; uses ports 19201 and 19210):
 node --test pomodoro/app/*.test.js
 ```
 
-The tests start the app in-process with a fake Keycloak and cover the PKCE and
+The tests start the app in-process with a fake Dex and cover the PKCE and
 nonce happy path, ID-token claim refusals, state-cookie clearing, logout,
 the `/api/timer` Origin/Content-Type checks and the `/app` framing headers.
 
@@ -189,7 +167,7 @@ the `/api/timer` Origin/Content-Type checks and the `/app` framing headers.
 | GET    | `/api/status`    | public | Current timer state (JSON)           |
 | GET    | `/app`           | owner  | Control panel                        |
 | POST   | `/api/timer`     | owner, same-origin JSON | `start`/`pause`/`resume`/`reset`/`label`/`durations` |
-| GET    | `/login`         | —      | Start Keycloak login (OIDC)          |
+| GET    | `/login`         | —      | Start the OIDC login (Dex)           |
 | GET    | `/auth/callback` | —      | OIDC redirect target                 |
 | POST   | `/logout`        | same origin | Clear session (`Origin` must equal `PUBLIC_URL`) |
 | GET    | `/logout`        | —      | Redirects to `/`; does not sign out  |

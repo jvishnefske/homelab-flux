@@ -1,4 +1,4 @@
-# Prometheus (scrapes the admin console's /metrics) and Grafana (Keycloak login,
+# Prometheus (scrapes the admin console's /metrics) and Grafana (Dex login,
 # the pubsub dashboard from grafana/pubsub.json, panels embedded by the admin
 # console). Grafana: grafana.${SITE_HOST}; Prometheus is in-cluster only.
 #
@@ -154,23 +154,27 @@ spec:
             - { name: GF_USERS_ALLOW_SIGN_UP, value: "false" }
             - { name: GF_ANALYTICS_REPORTING_ENABLED, value: "false" }
             - { name: GF_AUTH_ANONYMOUS_ENABLED, value: "false" }
-            # Keycloak login. Only the owner's exact, verified email gets a role (Admin).
+            # Dex login. Only the owner's exact, verified email gets a role (Admin).
             # Everyone else maps to no role, and STRICT makes Grafana refuse their login,
             # so no other account gets a Grafana user.
             - { name: GF_AUTH_GENERIC_OAUTH_ENABLED, value: "true" }
-            - { name: GF_AUTH_GENERIC_OAUTH_NAME, value: Keycloak }
+            - { name: GF_AUTH_GENERIC_OAUTH_NAME, value: Dex }
             - { name: GF_AUTH_GENERIC_OAUTH_CLIENT_ID, value: grafana }
             - { name: GF_AUTH_GENERIC_OAUTH_SCOPES, value: "openid email profile" }
-            - { name: GF_AUTH_GENERIC_OAUTH_AUTH_URL, value: "https://auth.${SITE_HOST}/realms/vishnefske/protocol/openid-connect/auth" }
-            - { name: GF_AUTH_GENERIC_OAUTH_TOKEN_URL, value: "https://auth.${SITE_HOST}/realms/vishnefske/protocol/openid-connect/token" }
-            - { name: GF_AUTH_GENERIC_OAUTH_API_URL, value: "https://auth.${SITE_HOST}/realms/vishnefske/protocol/openid-connect/userinfo" }
+            - { name: GF_AUTH_GENERIC_OAUTH_AUTH_URL, value: "https://auth.${SITE_HOST}/auth" }
+            - { name: GF_AUTH_GENERIC_OAUTH_TOKEN_URL, value: "https://auth.${SITE_HOST}/token" }
+            - { name: GF_AUTH_GENERIC_OAUTH_API_URL, value: "https://auth.${SITE_HOST}/userinfo" }
             - { name: GF_AUTH_GENERIC_OAUTH_ALLOW_SIGN_UP, value: "true" }
             - { name: GF_AUTH_GENERIC_OAUTH_EMAIL_ATTRIBUTE_PATH, value: email }
             - { name: GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH, value: "email == '${POMODORO_OWNER_EMAIL}' && email_verified == `true` && 'Admin'" }
             - { name: GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_STRICT, value: "true" }
             - name: GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET
-              valueFrom: { secretKeyRef: { name: grafana, key: GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET } }
-            # Local admin account kept as a break-glass login.
+              valueFrom: { secretKeyRef: { name: dex-clients, key: grafana } }
+            # No password login anywhere: the form and basic auth are off, so the
+            # admin password below is never accepted. Dex is the only way in.
+            - { name: GF_AUTH_DISABLE_LOGIN_FORM, value: "true" }
+            - { name: GF_AUTH_BASIC_ENABLED, value: "false" }
+            # Grafana still wants an admin password to bootstrap its database.
             - name: GF_SECURITY_ADMIN_PASSWORD
               valueFrom: { secretKeyRef: { name: grafana, key: GF_SECURITY_ADMIN_PASSWORD } }
           ports: [{ name: http, containerPort: 3000 }]

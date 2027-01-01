@@ -1,6 +1,6 @@
 'use strict';
 
-// Text the admin console takes from Keycloak or from a redirect and turns into decisions or
+// Text the admin console takes from Dex or from a redirect and turns into decisions or
 // output (admin/app/server.js): the ID token's payload (decodeJwt + idTokenRefusal), the
 // `error` code of a refused login (oidcErrorText) and Prometheus label values (labelValue).
 
@@ -48,7 +48,7 @@ function pickedClaims(fdp, nonce) {
   const now = Math.floor(Date.now() / 1000);
   const pick = (values) => fdp.pickValue(values);
   const c = {
-    iss: pick([OIDC_ISSUER, `${OIDC_ISSUER}/`, 'https://evil.test/realms/fuzzrealm', undefined]),
+    iss: pick([OIDC_ISSUER, `${OIDC_ISSUER}/`, 'https://evil.test/other', undefined]),
     aud: pick([
       OIDC_CLIENT_ID,
       [OIDC_CLIENT_ID],

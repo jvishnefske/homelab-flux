@@ -1,7 +1,7 @@
 'use strict';
 
 // Tests for server.js: run with `node --test admin/app/` (Node 18+, no npm).
-// A fake Keycloak, which also answers in Dex's layout under /dex (discovery, auth, token, introspection), a fake NATS monitor and a fake
+// A fake Dex (issuer <fake>/dex; auth, token and introspection in Dex's layout), a fake NATS monitor and a fake
 // mw-pki run in this process or as a small script; the server is required after process.env
 // points at them, because it reads its config once at load time, as in production.
 
@@ -14,7 +14,6 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const REALM = 'testrealm';
 const CLIENT_ID = 'admin';
 const OWNER = 'owner@example.test';
 const PUBLIC_URL = 'http://admin.test';
@@ -46,7 +45,6 @@ const kc = {
   idTokenRaw: undefined, // or the next id_token verbatim
   tokenFails: false,
   introspection: new Map(), // bearer token -> claims
-  dexIssuer: '', // the same fake answering as Dex: no /realms, endpoints /auth /token /token/introspect
   seen: [], // 'METHOD path?query' of every request to the fake
 };
 const DEX = '/dex';
@@ -71,30 +69,15 @@ function jwt(claims) {
   return `${enc({ alg: 'RS256', typ: 'JWT' })}.${enc(claims)}.${crypto.randomBytes(32).toString('base64url')}`;
 }
 
-async function keycloak(req, res) {
-  const url = new URL(req.url, 'http://kc');
+async function fakeDex(req, res) {
+  const url = new URL(req.url, 'http://dex');
   kc.seen.push(`${req.method} ${url.pathname}${url.search}`);
-  // Keycloak: /realms/<realm>/protocol/openid-connect/{auth,token,...}; Dex: /dex/{auth,token,...}.
-  const dex = url.pathname.startsWith(`${DEX}/`);
-  const base = dex ? DEX : `/realms/${REALM}`;
-  const proto = dex ? DEX : `${base}/protocol/openid-connect`;
-  if (!dex && url.pathname === `${base}/.well-known/openid-configuration`) {
-    const p = `${kc.issuer}/protocol/openid-connect`;
-    return reply(res, 200, {
-      issuer: kc.issuer,
-      authorization_endpoint: `${p}/auth`,
-      token_endpoint: `${p}/token`,
-      introspection_endpoint: `${p}/token/introspect`,
-      code_challenge_methods_supported: ['S256'],
-    });
-  }
-  if (
-    req.method === 'GET' &&
-    (url.pathname === `${proto}/auth` || (dex && url.pathname === `${proto}/authorize`))
-  ) {
+  // Dex's layout: <issuer>/{auth,token,token/introspect}; /authorize for the override test.
+  const proto = DEX;
+  if (req.method === 'GET' && (url.pathname === `${proto}/auth` || url.pathname === `${proto}/authorize`)) {
     const q = Object.fromEntries(url.searchParams);
     const code = remember(rand('code'));
-    kc.codes.set(code, { ...q, dex });
+    kc.codes.set(code, q);
     const back = new URL(q.redirect_uri);
     back.searchParams.set('code', code);
     back.searchParams.set('state', q.state);
@@ -124,7 +107,7 @@ async function keycloak(req, res) {
     remember(f.code_verifier);
     const now = Math.floor(Date.now() / 1000);
     const claims = {
-      iss: asked.dex ? kc.dexIssuer : kc.issuer,
+      iss: kc.issuer,
       aud: CLIENT_ID,
       azp: CLIENT_ID,
       sub: 'u1',
@@ -228,7 +211,7 @@ function clears(setCookies, name) {
   return setCookies.some((c) => c.startsWith(`${name}=;`) && /Max-Age=0/.test(c));
 }
 
-// Walks the browser through /login -> Keycloak -> /auth/callback. Returns the callback response.
+// Walks the browser through /login -> Dex -> /auth/callback. Returns the callback response.
 async function login(patch = {}, at = base) {
   kc.idTokenPatch = patch;
   const start = await request('GET', '/login', { to: at });
@@ -270,11 +253,10 @@ function openssl(...args) {
 
 test.before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-test-'));
-  kcServer = await listen(keycloak);
+  kcServer = await listen(fakeDex);
   natsServer = await listen(natsMonitor);
   const kcUrl = `http://127.0.0.1:${kcServer.address().port}`;
-  kc.issuer = `${kcUrl}/realms/${REALM}`;
-  kc.dexIssuer = `${kcUrl}${DEX}`;
+  kc.issuer = `${kcUrl}${DEX}`;
 
   // A throwaway CA and a fake mw-pki that signs with it, and fails if the server passes it
   // anything outside its allowlist (or leaves out the tpm2-pkcs11 TCTI).
@@ -350,8 +332,7 @@ esac
   Object.assign(process.env, SECRETS, {
     PUBLIC_URL,
     OWNER_EMAIL: OWNER,
-    KEYCLOAK_URL: kcUrl,
-    KEYCLOAK_REALM: REALM,
+    OIDC_ISSUER: `${kc.issuer}/`, // a trailing slash is dropped
     OIDC_CLIENT_ID: CLIENT_ID,
     NATS_MONITOR_URL: `http://127.0.0.1:${natsServer.address().port}`,
     DATA_DIR: path.join(tmp, 'data'),
@@ -394,7 +375,7 @@ test.after(async () => {
 test('login sends PKCE S256 and a nonce, and the happy path makes a session', async () => {
   const start = await request('GET', '/login');
   const auth = new URL(start.headers.location);
-  assert.equal(auth.origin + auth.pathname, `${kc.issuer}/protocol/openid-connect/auth`);
+  assert.equal(auth.origin + auth.pathname, `${kc.issuer}/auth`);
   assert.equal(auth.searchParams.get('code_challenge_method'), 'S256');
   assert.match(auth.searchParams.get('code_challenge'), /^[A-Za-z0-9_-]{43}$/);
   assert.match(auth.searchParams.get('nonce'), /^[0-9a-f]{32}$/);
@@ -412,7 +393,7 @@ test('login sends PKCE S256 and a nonce, and the happy path makes a session', as
 });
 
 for (const [name, patch] of [
-  ['wrong iss', { iss: 'https://evil.test/realms/x' }],
+  ['wrong iss', { iss: 'https://evil.test/other' }],
   ['wrong aud', { aud: 'other-client' }],
   ['aud array without the client', { aud: ['a', 'b'] }],
   ['wrong azp', { aud: [CLIENT_ID, 'other'], azp: 'other' }],
@@ -491,7 +472,7 @@ test('a callback with a forged state or no cookie is refused and clears the cook
 // The identity provider refuses the authorization request (RFC 6749 4.1.2.1)
 // ---------------------------------------------------------------------------
 
-// A login this browser started: the state Keycloak will echo, and the cookie that goes with it.
+// A login this browser started: the state Dex will echo, and the cookie that goes with it.
 async function startedLogin() {
   const start = await request('GET', '/login');
   const value = cookieValue(start.cookies, 'admin_oauth_state');
@@ -524,7 +505,7 @@ test('a refused authorization request names the error code and clears the state 
         l.includes('login refused by the identity provider: invalid_scope') && l.includes('state matched'),
     ),
   );
-  // Keycloak's prose is not repeated, in the page or the log.
+  // The provider's prose is not repeated, in the page or the log.
   assert.ok(!cb.text.includes(description));
   assert.ok(!logs.some((l) => l.includes(description)));
 });
@@ -553,7 +534,7 @@ test('a refused request with a bad or missing state is still reported, and the s
   assert.ok(clears(none.cookies, 'admin_oauth_state'));
   assert.ok(logs.some((l) => l.includes('temporarily_unavailable') && l.includes('state missing')));
 
-  // The cookie is there but Keycloak echoed no state.
+  // The cookie is there but Dex echoed no state.
   const { headers: h2 } = await startedLogin();
   const noState = await errorCallback({ error: 'server_error' }, h2);
   assert.equal(noState.status, 400);
@@ -873,7 +854,7 @@ for (const [name, patch, status] of [
   ['an inactive token', { active: false }, 403],
   ['a token from another client', { azp: 'other', client_id: 'other' }, 403],
   ['a token without the audience', { aud: ['account'] }, 403],
-  ['a token from another issuer', { iss: 'https://evil.test/realms/x' }, 403],
+  ['a token from another issuer', { iss: 'https://evil.test/other' }, 403],
   ['a token for another email', { email: 'intruder@example.test' }, 403],
   ['a token with an unverified email', { email_verified: false }, 403],
 ]) {
@@ -1254,6 +1235,19 @@ test('audit.log is rotated at AUDIT_MAX_BYTES', () => {
   assert.ok(fs.statSync(path.join(dir, 'audit.log')).size < 4096 + 1024);
 });
 
+test('an undecodable cookie is ignored, not an error', async () => {
+  const me = await request('GET', '/api/me', {
+    headers: { Cookie: `junk=%E0%A4%A; admin_session=${session}` },
+  });
+  assert.equal(me.status, 200);
+  assert.equal(me.json.email, OWNER);
+});
+
+test('an unknown signer path is 404 with the token and 401 without it', async () => {
+  assert.equal((await request('POST', '/api/signer/nope', { headers: signer(), body: {} })).status, 404);
+  assert.equal((await request('GET', '/api/signer/nope')).status, 401);
+});
+
 test('no token, code, verifier, PIN or secret appears in the server log or the audit log', async () => {
   // The introspection failure path logs too; make sure it is exercised.
   const r = await request('POST', '/api/enroll', { headers: { Authorization: 'Bearer x' } });
@@ -1269,27 +1263,30 @@ test('no token, code, verifier, PIN or secret appears in the server log or the a
 // Dex (or any OIDC provider) through OIDC_ISSUER
 // ---------------------------------------------------------------------------
 
-// KEYCLOAK_URL and KEYCLOAK_REALM stay set to the fake Keycloak, so every test here also shows
-// that OIDC_ISSUER wins when both are present.
-const dexServer = (patch = {}) => serverWith({ OIDC_ISSUER: `${kc.dexIssuer}/`, ...patch });
+// A second server with OIDC_ISSUER set again explicitly (no trailing slash this time), so the
+// overrides below start from the plain Dex layout.
+const dexServer = (patch = {}) => serverWith({ OIDC_ISSUER: kc.issuer, ...patch });
 
-test('without OIDC_ISSUER the Keycloak URLs and paths are unchanged', async () => {
-  const start = await request('GET', '/login');
-  assert.ok(start.headers.location.startsWith(`${kc.issuer}/protocol/openid-connect/auth?`));
-  assert.ok(!start.headers.location.includes(DEX));
+test('without OIDC_ISSUER the issuer is https://auth.vishnefske.com in the Dex layout', async () => {
+  const srv = await serverWith({ OIDC_ISSUER: undefined });
+  try {
+    const start = await request('GET', '/login', { to: srv.url });
+    assert.ok(start.headers.location.startsWith('https://auth.vishnefske.com/auth?'), start.headers.location);
+  } finally {
+    await srv.close();
+  }
 });
 
-test('OIDC_ISSUER: login runs end to end against a Dex that has no /realms', async () => {
+test('OIDC_ISSUER: login runs end to end against Dex', async () => {
   const dex = await dexServer();
   try {
     const start = await request('GET', '/login', { to: dex.url });
-    assert.ok(start.headers.location.startsWith(`${kc.dexIssuer}/auth?`), start.headers.location);
+    assert.ok(start.headers.location.startsWith(`${kc.issuer}/auth?`), start.headers.location);
     kc.seen.length = 0;
     // A Dex ID token: the client in aud, no azp, email and email_verified from the connector.
     const cb = await login({ azp: undefined }, dex.url);
     assert.equal(cb.status, 302, cb.text);
     assert.ok(kc.seen.includes(`POST ${DEX}/token`), kc.seen.join());
-    assert.ok(!kc.seen.some((l) => l.includes('/realms/')));
     const dexSession = cookieValue(cb.cookies, 'admin_session');
     assert.ok(dexSession);
     const me = await request('GET', '/api/me', {
@@ -1303,9 +1300,9 @@ test('OIDC_ISSUER: login runs end to end against a Dex that has no /realms', asy
 });
 
 for (const [name, patch] of [
-  ['the Keycloak realm issuer', () => ({ iss: kc.issuer })],
+  ['another path on the same origin', () => ({ iss: `${new URL(kc.issuer).origin}/other` })],
   ['another issuer', () => ({ iss: 'https://evil.test' })],
-  ['the issuer with a trailing slash', () => ({ iss: `${kc.dexIssuer}/` })],
+  ['the issuer with a trailing slash', () => ({ iss: `${kc.issuer}/` })],
   ['an aud array with a mismatched azp', () => ({ aud: [CLIENT_ID, 'x'], azp: 'x' })],
   ['an aud array and no azp', () => ({ aud: [CLIENT_ID, 'x'], azp: undefined })],
   ['an unverified email', () => ({ email_verified: false })],
@@ -1324,9 +1321,9 @@ for (const [name, patch] of [
 
 test('OIDC_AUTH_URL, OIDC_TOKEN_URL and OIDC_INTROSPECT_URL each override the Dex layout', async () => {
   const dex = await dexServer({
-    OIDC_AUTH_URL: `${kc.dexIssuer}/authorize`,
-    OIDC_TOKEN_URL: `${kc.dexIssuer}/token?via=override`,
-    OIDC_INTROSPECT_URL: `${kc.dexIssuer}/token/introspect?via=override`,
+    OIDC_AUTH_URL: `${kc.issuer}/authorize`,
+    OIDC_TOKEN_URL: `${kc.issuer}/token?via=override`,
+    OIDC_INTROSPECT_URL: `${kc.issuer}/token/introspect?via=override`,
   });
   try {
     kc.seen.length = 0;
@@ -1337,7 +1334,7 @@ test('OIDC_AUTH_URL, OIDC_TOKEN_URL and OIDC_INTROSPECT_URL each override the De
       kc.seen.join(),
     );
     assert.ok(kc.seen.includes(`POST ${DEX}/token?via=override`), kc.seen.join());
-    const r = await enroll(enrollToken({}, kc.dexIssuer), undefined, undefined, dex.url);
+    const r = await enroll(enrollToken({}, kc.issuer), undefined, undefined, dex.url);
     assert.equal(r.status, 200, r.text);
     assert.ok(kc.seen.includes(`POST ${DEX}/token/introspect?via=override`), kc.seen.join());
   } finally {
@@ -1349,10 +1346,15 @@ test('OIDC_ISSUER: enrolment introspects at the Dex endpoint and checks iss agai
   const dex = await dexServer();
   try {
     kc.seen.length = 0;
-    const ok = await enroll(enrollToken({}, kc.dexIssuer), undefined, undefined, dex.url);
+    const ok = await enroll(enrollToken({}, kc.issuer), undefined, undefined, dex.url);
     assert.equal(ok.status, 200, ok.text);
     assert.ok(kc.seen.includes(`POST ${DEX}/token/introspect`), kc.seen.join());
-    const bad = await enroll(enrollToken({}, kc.issuer), undefined, undefined, dex.url);
+    const bad = await enroll(
+      enrollToken({}, `${new URL(kc.issuer).origin}/other`),
+      undefined,
+      undefined,
+      dex.url,
+    );
     assert.equal(bad.status, 403, bad.text);
   } finally {
     await dex.close();

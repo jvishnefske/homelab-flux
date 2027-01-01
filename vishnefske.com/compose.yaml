@@ -3,7 +3,7 @@ name: vishnefske
 # Unified Compose project for vishnefske.com.
 #
 # docker compose up -d                       -> web edge only (traefik + dockerproxy + apache)
-# docker compose --profile services up -d    -> + postgres/keycloak/gitea/gerrit
+# docker compose --profile services up -d    -> + postgres/gitea/gerrit
 # docker compose --profile nats up -d        -> + NATS
 #
 # The optional stacks live in their own files, pulled in via include below.

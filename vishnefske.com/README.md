@@ -13,7 +13,7 @@ compose.yaml            Unified project (name: vishnefske). Edge stack + include
 letsencrypt/acme.json   Let's Encrypt certificate store (chmod 600). Not committed.
 dockerproxy/nginx.conf  Read-only Docker-socket proxy used by Traefik.
 www/                    Static site content served by apache.
-services/               Optional: postgres, keycloak, gitea, gerrit  (profile: services)
+services/               Optional: postgres, gitea, gerrit            (profile: services)
 nats-standalone/        Optional: NATS                                (profile: nats)
 ```
 
@@ -22,7 +22,7 @@ nats-standalone/        Optional: NATS                                (profile: 
 | Command                                    | Brings up                                   |
 | ------------------------------------------ | ------------------------------------------- |
 | `docker compose up -d`                     | traefik + dockerproxy + apache (the website) |
-| `docker compose --profile services up -d`  | the above + postgres/keycloak/gitea/gerrit  |
+| `docker compose --profile services up -d`  | the above + postgres/gitea/gerrit           |
 | `docker compose --profile nats up -d`      | the above + NATS                            |
 
 The shared `web` Docker network is **external** and must exist first:
@@ -80,7 +80,7 @@ Work happens on `dev`; merge to `main` and push `main` to release.
 repo's git rev:
 
 ```
-nix build .#site-image      # also: pomodoro admin postgres keycloak gitea gerrit nats
+nix build .#site-image      # also: pomodoro admin postgres gitea gerrit nats
 ```
 
 The `admin` image also carries `mw-pki` (from the `middleware` flake input,

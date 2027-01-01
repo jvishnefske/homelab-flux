@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cloudflare Access in front of Pond (pond.$SITE_HOST): the second gate,
-# before Keycloak. Idempotent: run it again and it changes only what differs.
+# before Dex. Idempotent: run it again and it changes only what differs.
 # apps/vishnefske/CLOUDFLARE.md has the whole design; this makes:
 #
 #   identity provider  One-time PIN (a code mailed to the owner; no password),

@@ -166,7 +166,7 @@ doesn't stop the signing oracle or the lockout itself.
 
 What limits it:
 
-- `/api/enroll` checks the operator's Keycloak token (client `mwctl`,
+- `/api/enroll` checks the operator's Dex token (client `mwctl`,
   audience `admin`, the owner's verified email) and the CN format before it
   runs `mw-pki`. That stops callers, but not an attacker already inside the
   pod.

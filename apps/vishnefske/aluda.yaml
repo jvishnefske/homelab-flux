@@ -8,7 +8,7 @@
 # protect. What reaches a device is gated where it happens: Web Serial
 # needs the board on the operator's desk and a browser prompt, a board
 # only runs a payload signed by the key it has pinned, and the mesh
-# endpoint (mw-wsgw), once this site runs one, checks a Keycloak bearer
+# endpoint (mw-wsgw), once this site runs one, checks a Dex bearer
 # itself.
 #
 # The image is site-agnostic and takes its addresses from the environment
@@ -20,7 +20,7 @@
 #   ALUDA_ENDPOINT     the mesh endpoint; unset, because this site does
 #                      not run mw-wsgw yet. Set it here when it does.
 # A browser sign-in also needs https://aluda.${SITE_HOST} as a web origin
-# of the Keycloak client `mwctl` (keycloak-config); until then the Issuer
+# of the Dex client `mwctl` (dex.yaml); until then the Issuer
 # field is prefilled and the provider's CORS refusal is what "Sign in"
 # reports. Editing, simulation and Web Serial need neither.
 #
@@ -54,7 +54,7 @@ spec:
           image: localhost/aluda/aluda-app:set-in-kustomization
           imagePullPolicy: Never
           env:
-            - { name: ALUDA_OIDC_ISSUER, value: "https://auth.${SITE_HOST}/realms/vishnefske" }
+            - { name: ALUDA_OIDC_ISSUER, value: "https://auth.${SITE_HOST}" }
           ports: [{ name: http, containerPort: 8080 }]
           readinessProbe:
             httpGet: { path: /health, port: http }

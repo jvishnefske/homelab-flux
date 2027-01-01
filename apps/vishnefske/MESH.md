@@ -302,7 +302,7 @@ read no other Secret. The issuing CA's PIN reaches it as env from Secret
 ### Boards and tools
 
 - **A board** makes its own key and CSR. `mwctl enroll` calls the admin
-  server's `POST /api/enroll`, which only the owner's verified Keycloak
+  server's `POST /api/enroll`, which only the owner's verified Dex
   account may call (ADMIN-TPM.md) and which signs through the TPM's
   `zenoh-ca`. The board is then admitted by its chain to the root and a
   `kd240-<id>` CN. **Nothing to do in this repo**: no PR, no pod roll.
@@ -561,7 +561,7 @@ Mutations (`CONF=` copies) fail as they should:
   good for up to a year.
 - **A compromised board certificate is a board.** Admission rests on the
   mesh root and on `/api/enroll` being reachable only by the owner's
-  verified Keycloak account, so the admin pod's signing path
+  verified Dex account, so the admin pod's signing path
   (ADMIN-TPM.md) is the gate for boards. An operator additionally has to
   be named in `operators.lst`, so a stolen tool certificate alone is not
   enough.

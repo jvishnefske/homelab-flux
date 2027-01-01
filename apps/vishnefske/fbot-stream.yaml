@@ -3,21 +3,21 @@
 # The bot's host (192.168.1.148, the factorio-bot repo's live/stream.py) serves
 # an HLS stream and a one-page player over plain HTTP, with no login. Nothing
 # in the cluster starts or supervises it: it is there while a run is going.
-# This file puts it on the internet behind a Keycloak login:
+# This file puts it on the internet behind a Dex login:
 #
 #   phone --TLS--> Traefik --> fbot-stream (this proxy, OIDC) --> fbot-source
 #                                                                 (192.168.1.148:8097)
 #
 # fbot-stream is a small stdlib-only Python reverse proxy (fbot-stream/proxy.py,
-# with its tests): owner-only login through Keycloak (client `fbot-stream`,
-# made by fbot-stream-secrets.yaml), then GET/HEAD of `/`, `/stream.m3u8` and
+# with its tests): owner-only login through Dex (client `fbot-stream`,
+# secret from dex-clients via fbot-stream-secrets.yaml), then GET/HEAD of `/`, `/stream.m3u8` and
 # `/<name>.ts` and nothing else, only with a valid session cookie. The same
 # per-app login as pomodoro and admin, rather than a shared forward-auth
 # gateway the cluster does not have. Unlike pomodoro, nobody can just watch.
 #
 # The image is the stock python one, pinned by digest, and the script is
 # mounted from the ConfigMap `fbot-stream-proxy` (fbot-stream/kustomization.yaml; its name
-# carries a hash, so a new script restarts the pod). It talks to Keycloak at
+# carries a hash, so a new script restarts the pod). It talks to Dex at
 # https://auth.${SITE_HOST}, which CoreDNS answers inside the cluster
 # (infrastructure/configs/coredns-custom.yaml), like pomodoro's does.
 #
@@ -72,8 +72,7 @@ spec:
             - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
             - { name: PUBLIC_URL, value: "https://fbot.${SITE_HOST}" }
             - { name: OWNER_EMAIL, value: "${POMODORO_OWNER_EMAIL}" }
-            - { name: KEYCLOAK_URL, value: "https://auth.${SITE_HOST}" }
-            - { name: KEYCLOAK_REALM, value: vishnefske }
+            - { name: OIDC_ISSUER, value: "https://auth.${SITE_HOST}" }
             - { name: OIDC_CLIENT_ID, value: fbot-stream }
             - { name: BACKEND_URL, value: "http://fbot-source:8097" }
             - name: SESSION_SECRET

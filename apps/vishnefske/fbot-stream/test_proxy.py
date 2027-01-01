@@ -1,5 +1,6 @@
-"""Tests for proxy.py: the real proxy over real sockets, against a fake Keycloak
-token endpoint and a fake stream backend, both in this process.
+"""Tests for proxy.py: the real proxy over real sockets, against a fake Dex
+(discovery document and token endpoint) and a fake stream backend, both in
+this process.
 
     python3 -m unittest discover -s apps/vishnefske/fbot-stream
 """
@@ -32,14 +33,41 @@ def serve(handler) -> ThreadingHTTPServer:
     return server
 
 
-class FakeKeycloak(BaseHTTPRequestHandler):
-    """Just the token endpoint, with PKCE checked the way Keycloak checks it."""
+class FakeDex(BaseHTTPRequestHandler):
+    """Dex's discovery document and token endpoint, with PKCE checked the way Dex checks it.
+
+    Dex's layout: the issuer has no path, the endpoints are <issuer>/auth and
+    <issuer>/token. `discovery` overrides fields of the document.
+    """
 
     codes: dict = {}  # code -> what the "browser" asked for at /auth
     issuer = ""
+    discovery: dict = {}
+    discovery_hits = 0
 
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        if self.path != "/.well-known/openid-configuration":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        type(self).discovery_hits += 1
+        doc = {
+            "issuer": self.issuer,
+            "authorization_endpoint": f"{self.issuer}/auth",
+            "token_endpoint": f"{self.issuer}/token",
+            "jwks_uri": f"{self.issuer}/keys",
+            **self.discovery,
+        }
+        body = json.dumps(doc).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
@@ -47,7 +75,7 @@ class FakeKeycloak(BaseHTTPRequestHandler):
         grant = self.codes.pop(one.get("code"), None)
         challenge = proxy.pkce_challenge(one.get("code_verifier", ""))
         ok = (
-            self.path.endswith("/protocol/openid-connect/token")
+            self.path == "/token"
             and grant
             and one.get("client_secret") == SECRET
             and one.get("client_id") == CLIENT
@@ -65,7 +93,7 @@ class FakeKeycloak(BaseHTTPRequestHandler):
                 "exp": time.time() + 300,
                 "nonce": grant["nonce"],
                 "email": grant["email"],
-                "email_verified": True,  # what Keycloak sends for a verified address
+                "email_verified": True,  # what Dex's GitHub connector sends
                 **grant.get("extra", {}),
             }
             body = json.dumps({"id_token": f"x.{proxy.b64(json.dumps(claims).encode())}.y"}).encode()
@@ -118,17 +146,15 @@ class FakeBackend(BaseHTTPRequestHandler):
 class ProxyCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        FakeKeycloak.codes = {}
+        FakeDex.codes = {}
         proxy.Handler.log_message = lambda *args: None  # quiet test output
-        cls.keycloak = serve(FakeKeycloak)
-        kc = f"http://127.0.0.1:{cls.keycloak.server_port}"
-        FakeKeycloak.issuer = f"{kc}/realms/vishnefske"
+        cls.dex = serve(FakeDex)
+        FakeDex.issuer = f"http://127.0.0.1:{cls.dex.server_port}"
         cls.backend = serve(FakeBackend)
         cls.cfg = proxy.Config(
             public_url="https://fbot.example.org",
             owner_email=OWNER,
-            keycloak_url=kc,
-            realm="vishnefske",
+            oidc_issuer=FakeDex.issuer + "/",  # a trailing slash is dropped
             client_id=CLIENT,
             client_secret=SECRET,
             session_secret=KEY,
@@ -141,12 +167,13 @@ class ProxyCase(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        for s in (cls.proxy, cls.keycloak, cls.backend):
+        for s in (cls.proxy, cls.dex, cls.backend):
             s.shutdown()
             s.server_close()
 
     def setUp(self):
         FakeBackend.hits.clear()
+        FakeDex.discovery = {}
 
     # -- helpers
     def get(self, path, cookies=None, method="GET", port=None):
@@ -174,7 +201,7 @@ class ProxyCase(unittest.TestCase):
     def login(self, email=OWNER, extra=None, code="code-1"):
         """The whole dance up to the callback; returns the callback's response."""
         _, q, cookies = self.start_login()
-        FakeKeycloak.codes[code] = {
+        FakeDex.codes[code] = {
             "nonce": q["nonce"],
             "challenge": q["code_challenge"],
             "email": email,
@@ -189,11 +216,9 @@ class ProxyCase(unittest.TestCase):
         return f"{proxy.SESSION_COOKIE}={self.set_cookies(res)[proxy.SESSION_COOKIE]}"
 
     # -- login
-    def test_login_redirects_to_keycloak_with_pkce_state_nonce(self):
+    def test_login_redirects_to_dex_with_pkce_state_nonce(self):
         loc, q, cookies = self.start_login()
-        self.assertEqual(
-            f"{loc.scheme}://{loc.netloc}{loc.path}", f"{FakeKeycloak.issuer}/protocol/openid-connect/auth"
-        )
+        self.assertEqual(f"{loc.scheme}://{loc.netloc}{loc.path}", f"{FakeDex.issuer}/auth")
         self.assertEqual(q["client_id"], CLIENT)
         self.assertEqual(q["response_type"], "code")
         self.assertEqual(q["redirect_uri"], "https://fbot.example.org/auth/callback")
@@ -253,7 +278,8 @@ class ProxyCase(unittest.TestCase):
 
     def test_callback_refuses_wrong_issuer_audience_expiry_and_nonce(self):
         for extra, why in (
-            ({"iss": "https://evil.example/realms/vishnefske"}, b"issuer"),
+            ({"iss": "https://evil.example"}, b"issuer"),
+            ({"iss": FakeDex.issuer + "/"}, b"issuer"),  # exact, not just the same origin
             ({"aud": "pomodoro"}, b"audience"),
             ({"exp": time.time() - 5}, b"expired"),
         ):
@@ -261,7 +287,7 @@ class ProxyCase(unittest.TestCase):
             self.assertEqual(status, 400, extra)
             self.assertIn(why, body)
         _, q, cookies = self.start_login()
-        FakeKeycloak.codes["c"] = {"nonce": "other", "challenge": q["code_challenge"], "email": OWNER}
+        FakeDex.codes["c"] = {"nonce": "other", "challenge": q["code_challenge"], "email": OWNER}
         status, _, body = self.get(
             f"/auth/callback?code=c&state={q['state']}",
             cookies=f"{proxy.LOGIN_COOKIE}={cookies[proxy.LOGIN_COOKIE]}",
@@ -272,11 +298,11 @@ class ProxyCase(unittest.TestCase):
     def test_callback_refuses_a_bad_or_missing_state(self):
         _, q, cookies = self.start_login()
         login = f"{proxy.LOGIN_COOKIE}={cookies[proxy.LOGIN_COOKIE]}"
-        FakeKeycloak.codes["c"] = {"nonce": q["nonce"], "challenge": q["code_challenge"], "email": OWNER}
+        FakeDex.codes["c"] = {"nonce": q["nonce"], "challenge": q["code_challenge"], "email": OWNER}
         self.assertEqual(self.get("/auth/callback?code=c&state=forged", cookies=login)[0], 400)
         self.assertEqual(self.get("/auth/callback?code=c", cookies=login)[0], 400)
         self.assertEqual(self.get(f"/auth/callback?state={q['state']}", cookies=login)[0], 400)
-        self.assertIn("c", FakeKeycloak.codes)  # no code was spent on a bad state
+        self.assertIn("c", FakeDex.codes)  # no code was spent on a bad state
 
     def test_callback_without_the_login_cookie_or_with_a_tampered_one(self):
         _, q, cookies = self.start_login()
@@ -285,18 +311,18 @@ class ProxyCase(unittest.TestCase):
         tampered = cookies[proxy.LOGIN_COOKIE][:-2] + "AA"
         self.assertEqual(self.get(cb, cookies=f"{proxy.LOGIN_COOKIE}={tampered}")[0], 400)
 
-    def test_callback_with_a_wrong_pkce_verifier_is_rejected_by_keycloak(self):
+    def test_callback_with_a_wrong_pkce_verifier_is_rejected_by_dex(self):
         _, q, cookies = self.start_login()
-        FakeKeycloak.codes["c"] = {"nonce": q["nonce"], "challenge": "not-this-one", "email": OWNER}
+        FakeDex.codes["c"] = {"nonce": q["nonce"], "challenge": "not-this-one", "email": OWNER}
         status, _, _ = self.get(
             f"/auth/callback?code=c&state={q['state']}",
             cookies=f"{proxy.LOGIN_COOKIE}={cookies[proxy.LOGIN_COOKIE]}",
         )
         self.assertEqual(status, 502)
 
-    def test_callback_when_keycloak_is_down(self):
+    def test_callback_when_dex_is_down(self):
         cfg = proxy.Config(
-            "https://fbot.example.org", OWNER, "http://127.0.0.1:9", "vishnefske", CLIENT, SECRET, KEY,
+            "https://fbot.example.org", OWNER, "http://127.0.0.1:9", CLIENT, SECRET, KEY,
             "http://127.0.0.1:9",
         )  # fmt: skip
         pending = proxy.sign(
@@ -311,6 +337,71 @@ class ProxyCase(unittest.TestCase):
                 port=server.server_port,
             )
             self.assertEqual(status, 502)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # -- discovery
+    def fresh(self, **discovery):
+        """A proxy of its own (nothing discovered yet), with the fake's document changed."""
+        FakeDex.discovery = discovery
+        cfg = proxy.Config(
+            "https://fbot.example.org", OWNER, FakeDex.issuer, CLIENT, SECRET, KEY,
+            f"http://127.0.0.1:{self.backend.server_port}",
+        )  # fmt: skip
+        server = proxy.make_server(cfg, "127.0.0.1", 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return cfg, server.server_port
+
+    def test_discovery_is_fetched_once_and_kept(self):
+        _, port = self.fresh()
+        before = FakeDex.discovery_hits
+        for _ in range(3):
+            self.assertEqual(self.get("/auth/login", port=port)[0], 302)
+        self.assertEqual(FakeDex.discovery_hits, before + 1)
+
+    def test_a_discovery_document_for_another_issuer_is_refused(self):
+        for doc in ({"issuer": "https://evil.example"}, {"issuer": FakeDex.issuer + "/dex"}):
+            cfg, port = self.fresh(**doc)
+            status, res, body = self.get("/auth/login", port=port)
+            self.assertEqual(status, 502, doc)
+            self.assertIn(b"login provider", body)
+            self.assertIsNone(res.getheader("Location"))
+            self.assertIsNone(cfg.endpoints)  # nothing kept: the next login asks again
+
+    def test_endpoints_off_the_issuers_origin_are_refused(self):
+        for doc in (
+            {"authorization_endpoint": "https://evil.example/auth"},
+            {"token_endpoint": "https://evil.example/token"},
+            {"token_endpoint": FakeDex.issuer + ".evil.example/token"},
+            {"token_endpoint": FakeDex.issuer.replace("http:", "https:") + "/token"},
+            {"token_endpoint": FakeDex.issuer + "/token?x=1"},
+            {"authorization_endpoint": FakeDex.issuer + "/auth#x"},
+            {"token_endpoint": None},
+        ):
+            _, port = self.fresh(**doc)
+            self.assertEqual(self.get("/auth/login", port=port)[0], 502, doc)
+
+    def test_discovered_paths_are_quoted(self):
+        cfg, port = self.fresh(authorization_endpoint=FakeDex.issuer + "/a uth\r\nX: y")
+        status, res, _ = self.get("/auth/login", port=port)
+        self.assertEqual(status, 302)
+        # urlsplit drops CR and LF; what is left is quoted.
+        self.assertEqual(cfg.endpoints["authorization_endpoint"], FakeDex.issuer + "/a%20uthX%3A%20y")
+        self.assertTrue(res.getheader("Location").startswith(FakeDex.issuer + "/a%20uthX%3A%20y?"))
+        self.assertIsNone(res.getheader("X"))
+
+    def test_login_when_dex_is_down(self):
+        cfg = proxy.Config(
+            "https://fbot.example.org", OWNER, "http://127.0.0.1:9", CLIENT, SECRET, KEY,
+            "http://127.0.0.1:9",
+        )  # fmt: skip
+        server = proxy.make_server(cfg, "127.0.0.1", 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            self.assertEqual(self.get("/auth/login", port=server.server_port)[0], 502)
         finally:
             server.shutdown()
             server.server_close()
@@ -421,7 +512,7 @@ class ProxyCase(unittest.TestCase):
 
     def test_dead_backend_is_a_502(self):
         cfg = proxy.Config(
-            "https://fbot.example.org", OWNER, "http://127.0.0.1:9", "vishnefske", CLIENT, SECRET, KEY,
+            "https://fbot.example.org", OWNER, "http://127.0.0.1:9", CLIENT, SECRET, KEY,
             "http://127.0.0.1:9", upstream_timeout=1,
         )  # fmt: skip
         server = proxy.make_server(cfg, "127.0.0.1", 0)
@@ -447,7 +538,7 @@ class ConfigCase(unittest.TestCase):
     ENV = {
         "PUBLIC_URL": "https://fbot.example.org/",
         "OWNER_EMAIL": OWNER,
-        "KEYCLOAK_URL": "https://auth.example.org/",
+        "OIDC_ISSUER": "https://auth.example.org/",
         "OIDC_CLIENT_SECRET": SECRET,
         "SESSION_SECRET": KEY,
         "BACKEND_URL": "http://fbot-source:8097",
@@ -455,10 +546,20 @@ class ConfigCase(unittest.TestCase):
 
     def test_from_env(self):
         cfg = proxy.Config.from_env(self.ENV)
-        self.assertEqual(cfg.issuer, "https://auth.example.org/realms/vishnefske")
+        self.assertEqual(cfg.issuer, "https://auth.example.org")
+        self.assertEqual(cfg.issuer_origin, "https://auth.example.org")
         self.assertEqual(cfg.redirect_uri, "https://fbot.example.org/auth/callback")
         self.assertEqual(cfg.backend, ("fbot-source", 8097))
         self.assertEqual(cfg.client_id, "fbot-stream")
+        self.assertIsNone(cfg.endpoints)
+
+    def test_an_issuer_is_required(self):
+        without = {k: v for k, v in self.ENV.items() if k != "OIDC_ISSUER"}
+        with self.assertRaises(KeyError):
+            proxy.Config.from_env(without)
+        for bad in ("", "auth.example.org", "ftp://auth.example.org", "https://"):
+            with self.assertRaises(ValueError, msg=bad):
+                proxy.Config.from_env({**self.ENV, "OIDC_ISSUER": bad})
 
     def test_it_refuses_to_run_open_or_unkeyed(self):
         for change in ({"OWNER_EMAIL": ""}, {"SESSION_SECRET": ""}, {"SESSION_SECRET": "short"}):

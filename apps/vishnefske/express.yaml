@@ -1,6 +1,6 @@
 # https://express.${SITE_HOST} -> equus-express (github.com/jvishnefske/
 # equusferusExpress): one TLS port for devices (client certificates from the
-# edge CA), people (Keycloak OIDC) and tools (bearer JWTs). See EXPRESS.md.
+# edge CA), people (Dex OIDC) and tools (bearer JWTs). See EXPRESS.md.
 #
 # TLS passthrough: Traefik routes the stream by SNI and never terminates it,
 # so the mTLS handshake is between the device and equus-express, which owns
@@ -19,7 +19,7 @@
 # start (EXPRESS.md).
 #
 # Secrets: `express` (EQUUS_PKCS11_PIN, EQUUS_PKCS11_SO_PIN,
-# EQUUS_OIDC_CLIENT_SECRET) and the Keycloak client `express`, both made in
+# EQUUS_OIDC_CLIENT_SECRET) and the Dex client `express` (dex-clients), both made in
 # the cluster by express-secrets.yaml; `pubsub-tls` (its ca.crt only) from
 # `sudo edge-ca` on the Wyse.
 apiVersion: v1
@@ -64,11 +64,13 @@ metadata:
   name: express-policy
 data:
   # No grant, no access; a deny always wins. `device:<cn>` is an edge-CA
-  # certificate's common name (`sudo edge-ca issue <id>`), `group:` a
-  # Keycloak group (the client's `groups` claim).
+  # certificate's common name (`sudo edge-ca issue <id>`), `email:` a
+  # person's verified e-mail from Dex. Dex has no groups from GitHub, so the
+  # owner is granted by e-mail, never by group; any other GitHub account that
+  # signs in matches only the `*` grants below.
   policy.toml: |
     [[grant]]
-    who = ["group:express-admins"]
+    who = ["email:${POMODORO_OWNER_EMAIL}"]
     roles = ["admin", "keys-admin"]
     key_sign = ["slot-*"]
     zenoh_put = ["**"]
@@ -128,7 +130,7 @@ spec:
             - { name: EQUUS_CLIENT_CA, value: /run/express/device-ca/ca.crt }
             - { name: EQUUS_POLICY, value: /etc/express/policy.toml }
             - { name: EQUUS_PUBLIC_URL, value: "https://express.${SITE_HOST}" }
-            - { name: EQUUS_OIDC_ISSUER, value: "https://auth.${SITE_HOST}/realms/vishnefske" }
+            - { name: EQUUS_OIDC_ISSUER, value: "https://auth.${SITE_HOST}" }
             - { name: EQUUS_OIDC_CLIENT_ID, value: express }
             - { name: EQUUS_OIDC_SCOPES, value: "openid profile email" }
             - name: EQUUS_OIDC_CLIENT_SECRET
