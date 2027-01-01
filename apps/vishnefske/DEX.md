@@ -53,10 +53,18 @@ Job; each app's Secret Job copies its own.
 
 ## Gitea
 
-Disabled: `gitea.yaml` is still here but not in `kustomization.yaml`. Add it
-back to re-enable. Its data volume is not deleted by Flux if it was pruned
-earlier only on the Wyse; check `kubectl get pvc` before assuming. The Gitea
-login source needs a Dex client and a connector setup that does not exist yet.
+Disabled: `gitea.yaml` (Deployment, Service and Ingress) stays in the tree but
+is omitted from `kustomization.yaml`, so Flux prunes the workload and its
+`git2.${SITE_HOST}` route on the full cluster (the edge never ran it).
+`gitea-pvc.yaml` stays in `kustomization.yaml` with
+`kustomize.toolkit.fluxcd.io/prune: disabled` so Flux does not delete the
+`gitea-data` PVC and its `local-path` volume when reconciling; the `gitea`
+database in PostgreSQL (`postgres-data`) is likewise preserved. Out-of-band
+items left untouched until the owner removes them: the `git2.${SITE_HOST}` DNS
+record (Traefik answers 404 without the Ingress) and any pre-existing `gitea`
+or `gitea-tls` Secrets on the full cluster. To re-enable Gitea, add
+`gitea.yaml` back to `kustomization.yaml`, add a Dex client and secret, and
+configure its OAuth login source.
 
 ## mwctl
 

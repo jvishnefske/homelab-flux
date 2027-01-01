@@ -16,10 +16,12 @@ resources:
   - pond-secrets.yaml
   - pond-db.yaml
   - postgres.yaml
-  # Dex (auth.), the site's OIDC provider (DEX.md). Gitea is
-  # disabled: gitea.yaml stays in the tree, add it back here to re-enable it.
+  # Dex (auth.), the site's OIDC provider (DEX.md). Gitea is disabled:
+  # gitea.yaml (Deployment, Service, Ingress) stays in the tree, add it back
+  # here to re-enable it; gitea-pvc.yaml keeps gitea-data from being pruned.
   - dex.yaml
   - dex-secrets.yaml
+  - gitea-pvc.yaml
   - gerrit.yaml
   - nats.yaml
   - pubsub.yaml
