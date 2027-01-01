@@ -56,9 +56,13 @@ data:
         - refresh_token
         - urn:ietf:params:oauth:grant-type:device_code
       skipApprovalScreen: true
+    # Signing keys rotate every 6h (expiry.signingKeys is deprecated).
+    signer:
+      type: local
+      config:
+        keysRotationPeriod: 6h
     expiry:
       idTokens: 15m
-      signingKeys: 6h
       authRequests: 10m
       deviceRequests: 5m
       refreshTokens:

@@ -343,6 +343,16 @@ def main():
         )
         if not ready:
             return
+        warnings = [
+            line
+            for line in (work / "dex.log").read_text().splitlines()
+            if re.search(r"level=(WARN|ERROR)", line)
+        ]
+        check(
+            "Dex logs no warning or error for the config",
+            not warnings,
+            "\n".join(warnings),
+        )
         status = request(probes["livenessProbe"])[0]
         check(
             f"its livenessProbe ({probes['livenessProbe']}) answers 200",
