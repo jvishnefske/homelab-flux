@@ -112,7 +112,7 @@ data:
       # Public: the device grant (`mwctl auth login`) and aluda's sign-in.
       # Dex finishes every device grant by redirecting to its own
       # /device/callback, which must be registered like any other redirect,
-      # or the login fails with "Unregistered redirect_uri" (scripts/dex-test.sh).
+      # or the login fails with "Unregistered redirect_uri" (apps/vishnefske/dex-test.py).
       - id: mwctl
         name: mwctl
         public: true

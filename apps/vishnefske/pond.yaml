@@ -16,8 +16,8 @@
 # So Dex is spoken to by oauth2-proxy instead, with the authorization-code
 # flow, PKCE S256 and a confidential client (`pond`, made with its Secret
 # by the pond-secrets Job). oauth2-proxy lets a request through only with
-# a session of the owner -- the client role pond:owner AND the owner's
-# verified e-mail -- and then sets X-Forwarded-Email, which Guacamole's header
+# a session of the owner -- the owner's verified e-mail (pond-owner ConfigMap) --
+# and then sets X-Forwarded-Email, which Guacamole's header
 # extension takes as the username. Nothing of Guacamole is reachable from the
 # internet without that session: not its login API, not its pages.
 #
