@@ -99,7 +99,10 @@ patches:
   # admin: the full cluster runs it on the Wyse with the TPM (the admin-tpm
   # component). The edge has neither: back to an ordinary pod on admin-data,
   # with enrolment off (503) and no NATS monitor (the channels page says
-  # unavailable, /metrics reports pubsub_up 0).
+  # unavailable, /metrics reports pubsub_up 0). Like site, it pulls the
+  # published GHCR image (publish-vishnefske-images.yml, built from
+  # vishnefske.com/ at 23de0a0, which reads OIDC_ISSUER) instead of a
+  # NixOS-preloaded vishnefske/admin.
   - target: { kind: Deployment, name: admin }
     patch: |-
       apiVersion: apps/v1
@@ -112,6 +115,8 @@ patches:
             securityContext: { supplementalGroups: null }
             containers:
               - name: admin
+                image: "ghcr.io/jvishnefske/vishnefske-admin:23de0a0@sha256:bd025548920a29d138b147d93541e7efa01bbca8891f3c2d2ce6ff203da5e856"
+                imagePullPolicy: IfNotPresent
                 env:
                   - { name: MW_PKI_KEY, $patch: delete }
                   - { name: MW_PKI_CA, $patch: delete }

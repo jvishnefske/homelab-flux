@@ -6,7 +6,7 @@
 #                       | tunnel (QUIC or HTTP/2 to the edge on :7844, outbound)
 #                    cloudflared pod (wyse): checks Cf-Access-Jwt-Assertion
 #                       | HTTP/1.1, WebSocket upgrade passes through
-#                    Service pond :80 -> oauth2-proxy :4180 (Keycloak login)
+#                    Service pond :80 -> oauth2-proxy :4180 (Dex login)
 #                                         -> Guacamole 127.0.0.1:8080
 #
 # Its routes are not here: a remotely-managed tunnel takes its ingress rules

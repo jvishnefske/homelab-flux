@@ -106,7 +106,7 @@ overlays/edge/           kustomize overlays ON the existing manifests:
   flux/                  gotk-components without notification-controller, memory limits
   controllers/           cert-manager without the wyse pin, memory limits; Traefik tuning
   configs/               ClusterIssuer, CoreDNS override, TLS 1.3 (unchanged)
-  apps/                  apps/vishnefske minus everything but site, aluda and /rust's Service
+  apps/                  apps/vishnefske minus everything but site, admin, dex, aluda and /rust's Service
                          (aluda pulls from GHCR; README.md there covers preloading site off NixOS)
   allowed-objects.txt    what overlays/edge/apps may build; validate fails otherwise
   preloaded-images.txt   images overlays/edge/apps runs with imagePullPolicy: Never; validate fails otherwise
@@ -212,8 +212,9 @@ the same way in their own repos, carry those repos' revisions and reach the
 nodes by the same route. A node that is not a NixOS slot image has to import
 them by hand: [overlays/edge/apps/README.md](overlays/edge/apps/README.md).
 
-The edge overlay (`overlays/edge/apps`) patches both `site`
-(`ghcr.io/jvishnefske/vishnefske-site`) and `aluda`
+The edge overlay (`overlays/edge/apps`) patches `site`
+(`ghcr.io/jvishnefske/vishnefske-site`), `admin`
+(`ghcr.io/jvishnefske/vishnefske-admin`) and `aluda`
 (`ghcr.io/jvishnefske/aluda-app`) to pull their public, digest-pinned,
 cosign-signed GHCR images (`imagePullPolicy: IfNotPresent`), so an edge node
 needs no Nix-preloaded images to run them. `scripts/validate.sh` still checks

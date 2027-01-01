@@ -64,18 +64,38 @@ back to re-enable. Its data volume is not deleted by Flux if it was pruned
 earlier only on the Wyse; check `kubectl get pvc` before assuming. The Gitea
 login source needs a Dex client and a connector setup that does not exist yet.
 
-## Not verified
+## mwctl
 
-Rendering and schema validation only for the manifests. The enrolment path was
-exercised against a local Dex 2.45.1 (mockCallback connector, no GitHub):
+`mwctl auth login` uses the device grant of the public client `mwctl`. For
+`mwctl enroll` the access token must be meant for admin, so set
+`MW_AUTH_ISSUER=https://auth.vishnefske.com` and `MW_AUTH_AUDIENCE=admin`
+(middleware main has `MW_AUTH_AUDIENCE`): mwctl then asks for the scope
+`audience:server:client_id:admin`, which Dex grants because `admin` lists
+`mwctl` in `trustedPeers`. Without it the token's `aud` is only `mwctl` and
+admin refuses to enrol.
 
-- Introspection is `POST /token/introspect` (no `/protocol/openid-connect`) and
-  needs no client authentication.
-- `email`, `email_verified` and `azp` come back under `ext`, not at the top.
-  The admin app flattens them (vishnefske.com#9).
-- The access token's `aud` is only `["mwctl"]` unless the client asks for
-  `audience:server:client_id:admin` and `admin` lists `mwctl` in `trustedPeers`
-  (set above). mwctl must send that scope (middleware change).
+## Tested, and what is not
 
-Still untested: the real GitHub login, the device grant, and the deployed
-v2.46.1 image (the check ran on 2.45.1).
+`apps/vishnefske/dex-test.py` (`just dex-test`, CI job `dex`) runs this
+ConfigMap's config on the Dex binary from the pinned v2.46.1 image, with the
+GitHub connector replaced by Dex's mockCallback connector. It checks:
+
+- Dex starts; the Deployment's readiness and liveness probes answer 200. They
+  use the telemetry listener (:5558): the web listener answers
+  `/healthz/ready` and `/healthz/live` with 404.
+- No password grant, no password database.
+- Every confidential client completes the code flow with PKCE to its
+  registered redirect URI, and a wrong client secret is refused.
+- The device grant completes. It needs `/device/callback` among `mwctl`'s
+  redirect URIs: without it Dex answers "Unregistered redirect_uri".
+- With `audience:server:client_id:admin` the access token has
+  `aud: [admin, mwctl]`, and Dex's introspection (`POST /token/introspect`,
+  `email`, `email_verified`, `azp` under `ext`) passes admin's enrolment
+  check; without the audience it is refused.
+
+Dex's introspection endpoint does not authenticate the caller (a wrong
+client secret still gets an answer). Admin only reads it, so this exposes
+nothing admin relies on, but any holder of a token can introspect it.
+
+Not tested here: the real GitHub login, certificate issuance, and the apps
+themselves against Dex on the cluster.

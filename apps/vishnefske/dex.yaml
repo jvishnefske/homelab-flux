@@ -43,6 +43,10 @@ data:
         file: /data/dex.db
     web:
       http: 0.0.0.0:5556
+    # /healthz/ready and /healthz/live exist only on the telemetry listener
+    # (the web one answers them 404); the probes use it. Not in the Service.
+    telemetry:
+      http: 0.0.0.0:5558
     enablePasswordDB: false
     oauth2:
       # Code flow (with PKCE) and the device grant `mwctl auth login` uses.
@@ -102,10 +106,13 @@ data:
         secretEnv: POMODORO_SECRET
         redirectURIs: ["https://timer.${SITE_HOST}/auth/callback"]
       # Public: the device grant (`mwctl auth login`) and aluda's sign-in.
+      # Dex finishes every device grant by redirecting to its own
+      # /device/callback, which must be registered like any other redirect,
+      # or the login fails with "Unregistered redirect_uri" (scripts/dex-test.sh).
       - id: mwctl
         name: mwctl
         public: true
-        redirectURIs: ["https://aluda.${SITE_HOST}/"]
+        redirectURIs: ["https://aluda.${SITE_HOST}/", "/device/callback"]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -154,11 +161,13 @@ spec:
               valueFrom: { secretKeyRef: { name: dex-clients, key: fbot-stream, optional: false } }
             - name: POMODORO_SECRET
               valueFrom: { secretKeyRef: { name: dex-clients, key: pomodoro, optional: false } }
-          ports: [{ name: http, containerPort: 5556 }]
+          ports:
+            - { name: http, containerPort: 5556 }
+            - { name: telemetry, containerPort: 5558 }
           readinessProbe:
-            httpGet: { path: /healthz/ready, port: http }
+            httpGet: { path: /healthz/ready, port: telemetry }
           livenessProbe:
-            httpGet: { path: /healthz/live, port: http }
+            httpGet: { path: /healthz/live, port: telemetry }
             initialDelaySeconds: 20
             periodSeconds: 30
           volumeMounts:
