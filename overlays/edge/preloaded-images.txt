@@ -2,8 +2,9 @@
 # edge node's NixOS config (services.k3s.images) must preload them. Checked by
 # scripts/validate.sh; see README.md, "Images".
 #
-# Both site (ghcr.io/jvishnefske/vishnefske-site) and aluda
-# (ghcr.io/jvishnefske/aluda-app) are now pulled from GHCR with
+# site (ghcr.io/jvishnefske/vishnefske-site), admin
+# (ghcr.io/jvishnefske/vishnefske-admin), aluda (ghcr.io/jvishnefske/aluda-app)
+# and dex (ghcr.io/dexidp/dex) are all pulled from GHCR with
 # imagePullPolicy: IfNotPresent on the edge overlay, so no Never-pull images
 # are required here. Keep this file so validate.sh continues to fail if a new
 # imagePullPolicy: Never image is introduced into overlays/edge/apps.

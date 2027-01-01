@@ -73,8 +73,8 @@ tool (bearer JWT)     ──┘
 
 - `curl -s https://express.<SITE_HOST>/health` from outside the LAN. Inside
   the LAN the router has no hairpin NAT.
-- Sign in at `https://express.<SITE_HOST>/admin` as a member of
-  `express-admins`.
+- Sign in at `https://express.<SITE_HOST>/admin` with the owner's GitHub
+  account (`POMODORO_OWNER_EMAIL`).
 - A device:
   `EQUUS_SERVER_URL=https://express.<SITE_HOST> python -m equus_express.client <id>`
   with its edge-CA bundle (`EQUUS_CLIENT_CERT`, `EQUUS_CLIENT_KEY`,

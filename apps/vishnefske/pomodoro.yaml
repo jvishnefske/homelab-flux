@@ -1,5 +1,5 @@
-# Pomodoro timer: owner logs in through Dex (OIDC, client `pomodoro` in
-# the `vishnefske` realm), anyone can watch.
+# Pomodoro timer: owner logs in through Dex (OIDC, client `pomodoro`),
+# anyone can watch.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

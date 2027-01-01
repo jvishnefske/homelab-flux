@@ -1,27 +1,39 @@
 # Edge apps: image delivery and preload contract
 
-`overlays/edge/apps` builds two Deployments, `site` and `aluda`. Both now pull
-public, digest-pinned, cosign-signed `linux/amd64` images from GHCR with
-`imagePullPolicy: IfNotPresent` (patched in
-`overlays/edge/apps/kustomization.yaml`):
+`overlays/edge/apps` builds four Deployments (`site`, `aluda`, `admin`, `dex`)
+plus two one-shot secret Jobs (`dex-secrets`, `admin-secrets`). All of them pull
+public, digest-pinned `linux/amd64` images with `imagePullPolicy: IfNotPresent`
+(`site`, `aluda`, and `admin` are patched to their cosign-signed GHCR images in
+`overlays/edge/apps/kustomization.yaml`; `dex` and the secret Jobs already use
+digest-pinned registry images):
 
 - **`site`** pulls
   `ghcr.io/jvishnefske/vishnefske-site:23de0a0@sha256:85e08923f56684a81671f84d822b47806a22e1b96f0469eb02254ec8a0a8fe54`
+- **`admin`** pulls
+  `ghcr.io/jvishnefske/vishnefske-admin:c48c05d@sha256:9c92675e7770152539e59b032abedba8a62f60b2beb683a5ea793bbbc12de463`
 - **`aluda`** pulls
   `ghcr.io/jvishnefske/aluda-app:f02e3b3@sha256:e023d9075d7ce47e853e5017474655503ae6b16318b5ed6ffa3ad71416dd522c`
+- **`dex`** pulls
+  `ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab`
+- **`dex-secrets` / `admin-secrets`** Jobs pull
+  `docker.io/alpine/k8s:1.35.10@sha256:6b9b607247ab8f0d0bd2d6173a0b842b4d173c652475c9a715eec0c7ef27eac5`
 
 An edge node — whether NixOS (apu2), Fedora CoreOS + k3s, or any stock Linux
 k3s host — needs no preloaded images as long as it has outbound HTTPS to
-`ghcr.io`. The full cluster in `apps/vishnefske` is unchanged and continues to
-use its Nix-preloaded images (`vishnefske/site`, `localhost/aluda/aluda-app`,
-etc.) with `imagePullPolicy: Never`.
+`ghcr.io` and `docker.io`. The full cluster in `apps/vishnefske` is unchanged
+and continues to use its Nix-preloaded images (`vishnefske/site`,
+`vishnefske/admin`, `localhost/aluda/aluda-app`, etc.) with
+`imagePullPolicy: Never`.
 
 ## Required images
 
-| Deployment | Image (exact, as the pod asks for it) | Pull policy | Source |
+| Workload | Image (exact, as the pod asks for it) | Pull policy | Source |
 |---|---|---|---|
-| `site` | `ghcr.io/jvishnefske/vishnefske-site:23de0a0@sha256:85e08923f56684a81671f84d822b47806a22e1b96f0469eb02254ec8a0a8fe54` | `IfNotPresent` (pulled from GHCR) | `overlays/edge/apps/kustomization.yaml` patch |
-| `aluda` | `ghcr.io/jvishnefske/aluda-app:f02e3b3@sha256:e023d9075d7ce47e853e5017474655503ae6b16318b5ed6ffa3ad71416dd522c` | `IfNotPresent` (pulled from GHCR) | `overlays/edge/apps/kustomization.yaml` patch |
+| `Deployment/site` | `ghcr.io/jvishnefske/vishnefske-site:23de0a0@sha256:85e08923f56684a81671f84d822b47806a22e1b96f0469eb02254ec8a0a8fe54` | `IfNotPresent` (pulled from GHCR) | `overlays/edge/apps/kustomization.yaml` patch |
+| `Deployment/admin` | `ghcr.io/jvishnefske/vishnefske-admin:c48c05d@sha256:9c92675e7770152539e59b032abedba8a62f60b2beb683a5ea793bbbc12de463` | `IfNotPresent` (pulled from GHCR) | `overlays/edge/apps/kustomization.yaml` patch |
+| `Deployment/aluda` | `ghcr.io/jvishnefske/aluda-app:f02e3b3@sha256:e023d9075d7ce47e853e5017474655503ae6b16318b5ed6ffa3ad71416dd522c` | `IfNotPresent` (pulled from GHCR) | `overlays/edge/apps/kustomization.yaml` patch |
+| `Deployment/dex` | `ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab` | `IfNotPresent` (upstream GHCR) | `apps/vishnefske/dex.yaml` |
+| `Job/dex-secrets`, `Job/admin-secrets` | `docker.io/alpine/k8s:1.35.10@sha256:6b9b607247ab8f0d0bd2d6173a0b842b4d173c652475c9a715eec0c7ef27eac5` | `IfNotPresent` (upstream Docker Hub) | `apps/vishnefske/{dex,admin}-secrets.yaml` |
 
 Check the rendered image refs at any time with:
 
@@ -34,23 +46,25 @@ kustomize build overlays/edge/apps | grep -E 'image:|imagePullPolicy:'
 | Image | Repo | Build / publish |
 |---|---|---|
 | `ghcr.io/jvishnefske/vishnefske-site` | `jvishnefske/homelab-flux` (`vishnefske.com/`) | Built from `vishnefske.com#site-image` (`nix/images.nix`) and pushed to GHCR by `.github/workflows/publish-vishnefske-images.yml` on `main`, cosign keyless signed (`https://github.com/jvishnefske/homelab-flux/.github/workflows/publish-vishnefske-images.yml@refs/heads/main`) |
+| `ghcr.io/jvishnefske/vishnefske-admin` | `jvishnefske/homelab-flux` (`vishnefske.com/`) | Built from `vishnefske.com#admin-image` (`nix/images.nix`) and pushed to GHCR by `.github/workflows/publish-vishnefske-images.yml` on `main`, cosign keyless signed (`https://github.com/jvishnefske/homelab-flux/.github/workflows/publish-vishnefske-images.yml@refs/heads/main`) |
 | `ghcr.io/jvishnefske/aluda-app` | `jvishnefske/aludaModelBasedDevelopment` | Built and pushed to GHCR by `publish-image.yml` on `main`, cosign keyless signed (`https://github.com/jvishnefske/aludaModelBasedDevelopment/.github/workflows/publish-image.yml@refs/heads/main`) |
+| `ghcr.io/dexidp/dex` | Upstream `dexidp/dex` | Upstream release pinned by tag and digest in `apps/vishnefske/dex.yaml` |
 
-Both images are `x86_64-linux` (`linux/amd64`); an aarch64 node has no image.
+All our GHCR images are `x86_64-linux` (`linux/amd64`); an aarch64 node has no image.
 
-Verify either signature offline/keyless before bumping a digest:
+Verify our cosign signatures offline/keyless before bumping a digest:
 
 ```sh
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity https://github.com/jvishnefske/homelab-flux/.github/workflows/publish-vishnefske-images.yml@refs/heads/main \
-  ghcr.io/jvishnefske/vishnefske-site@sha256:85e08923f56684a81671f84d822b47806a22e1b96f0469eb02254ec8a0a8fe54
+  ghcr.io/jvishnefske/vishnefske-admin@sha256:9c92675e7770152539e59b032abedba8a62f60b2beb683a5ea793bbbc12de463
 ```
 
 ## NixOS slot images and optional airgap preloading
 
-Because both edge Deployments use `imagePullPolicy: IfNotPresent` against
-public GHCR refs:
+Because every edge workload uses `imagePullPolicy: IfNotPresent` against
+digest-pinned registry refs:
 
 - **NixOS slot images (`jvishnefske/nixos-x86-squashfs`)**:
   - `hosts/apu2.nix` (edge node) no longer needs `siteImages.site` or

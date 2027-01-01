@@ -1,8 +1,8 @@
 # Pond at `pond.<SITE_HOST>`: the desktops from a phone
 
 **Pond is [Apache Guacamole](https://guacamole.apache.org/) 1.6.0**, under a
-plainer name. "Pond" is only what we call it: the host, the Dex client
-and role, our Kubernetes objects and Secrets, the database, and the page
+plainer name. "Pond" is only what we call it: the host, the Dex client,
+our Kubernetes objects and Secrets, the database, and the page
 title. The images, the extensions, the paths inside the containers
 (`/opt/guacamole`, `GUACAMOLE_HOME`), the database tables (`guacamole_*`) and
 guacd are upstream's and keep their names, so where this file talks about
@@ -14,8 +14,8 @@ from a phone on cellular data, or on any Wi-Fi except the home one (see
 [Phone](#phone)). The only sign-in is the owner's Dex account, and there
 is no password anywhere.
 
-Manifests: `pond.yaml` (the app), `pond-secrets.yaml` (Dex
-client, role, Secret), `pond-db.yaml` (database, user, connections),
+Manifests: `pond.yaml` (the app), `pond-secrets.yaml` (Secret),
+`pond-db.yaml` (database, user, connections),
 `pond/` (the example connections file, the DB test).
 
 **Optional, off by default: Cloudflare in front.** The opt-in
@@ -555,7 +555,7 @@ Run it only for this read-only `cat` of a file in the image.
 None of this has run against a real Dex or a real Guacamole. Not
 tested:
 
-- the oauth2-proxy ↔ Dex login: PKCE, the e-mail claim, the refresh (Dex's access tokens and refresh differ from Dex's: check `COOKIE_REFRESH`);
+- the oauth2-proxy ↔ Dex login: PKCE, the e-mail claim, the refresh (verify Dex's access/ID token lifetime and refresh against `COOKIE_REFRESH`);
 - Guacamole's header and JDBC extensions working together;
 - the loopback and title scripts inside the real image (the title
   extension was built with `jar` and its JSON checked locally, but no

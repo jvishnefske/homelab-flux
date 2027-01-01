@@ -26,11 +26,11 @@ unless `-e show_secrets=true`. Needs `kubernetes.core` (ships with the
 | `dex-github` | vishnefske | `client-id`, `client-secret` of the owner's GitHub OAuth app; made **by hand** (`kubectl create secret generic`, [DEX.md](DEX.md)), never committed. Until it exists the dex pod waits (`CreateContainerConfigError`) | dex |
 | `dex-clients` | vishnefske | one random client secret per Dex client (`admin`, `express`, `grafana`, `gerrit`, `pond`, `fbot-stream`, `pomodoro`); made in the cluster by the `dex-secrets` Job, only what is missing. Not from `secrets.env` | dex, and the apps' own Secrets below |
 | `nats-config` | vishnefske | `nats-server.conf` | nats |
-| `pomodoro` | vishnefske | `SESSION_SECRET`, `OIDC_CLIENT_SECRET` (Dex client `pomodoro`) | pomodoro |
-| `admin` | vishnefske | `SESSION_SECRET`, `SIGNER_TOKEN`, `METRICS_TOKEN` (random), `OIDC_CLIENT_SECRET` (Dex client `admin`); made in the cluster by the `admin-secrets` Job, not from `secrets.env`. `MW_PKI_PIN` (only with `admin-tpm/`) is piped from the Wyse by `just admin-tpm-pin` | admin |
-| `grafana` | vishnefske | `GF_SECURITY_ADMIN_PASSWORD` (break-glass), `GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET` (Dex client `grafana`) | grafana |
+| `pomodoro` | vishnefske | `SESSION_SECRET` (from `secrets.env`; `OIDC_CLIENT_SECRET` is read directly from `dex-clients` key `pomodoro`) | pomodoro |
+| `admin` | vishnefske | `SESSION_SECRET`, `SIGNER_TOKEN`, `METRICS_TOKEN` (random), `OIDC_CLIENT_SECRET` (Dex client `admin`); made in the cluster by the `admin-secrets` Job (and `OIDC_CLIENT_SECRET` synced from `dex-clients` on drift), not from `secrets.env`. `MW_PKI_PIN` (only with `admin-tpm/`) is piped from the Wyse by `just admin-tpm-pin` | admin |
+| `grafana` | vishnefske | `GF_SECURITY_ADMIN_PASSWORD` (DB bootstrap, from `secrets.env`; `GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET` is read directly from `dex-clients` key `grafana`) | grafana |
 | `prometheus-scrape` | vishnefske | `token` (same value as admin's `METRICS_TOKEN`); made by the `admin-secrets` Job | prometheus |
-| `express` | vishnefske | `EQUUS_PKCS11_PIN`, `EQUUS_PKCS11_SO_PIN` (the SoftHSM token's PINs, random), `EQUUS_OIDC_CLIENT_SECRET` (Dex client `express`); made in the cluster by the `express-secrets` Job, which copies the client secret from `dex-clients`. Not from `secrets.env` | equus-express |
+| `express` | vishnefske | `EQUUS_PKCS11_PIN`, `EQUUS_PKCS11_SO_PIN` (the SoftHSM token's PINs, random), `EQUUS_OIDC_CLIENT_SECRET` (Dex client `express`); made in the cluster by the `express-secrets` Job, which copies and syncs the client secret from `dex-clients` without changing the PINs. Not from `secrets.env` | equus-express |
 | `fbot-stream` | vishnefske | `SESSION_SECRET` (random), `OIDC_CLIENT_SECRET` (Dex client `fbot-stream`); made in the cluster by the `fbot-stream-secrets` Job, which copies the client secret from `dex-clients`. Not from `secrets.env` | fbot-stream |
 | `pond` | vishnefske | `OIDC_CLIENT_SECRET` (Dex client `pond`), `COOKIE_SECRET` (random, oauth2-proxy's cookie key); made in the cluster by the `pond-secrets` Job, which copies the client secret from `dex-clients`. Not from `secrets.env` | pond (its oauth2-proxy) |
 | `pond-connections` | vishnefske | `pond-connections.json` (file in the secrets directory: each desktop's name, LAN address, port, VNC password; optional) | the `pond-db` Job ([POND.md](POND.md)) |
@@ -78,8 +78,8 @@ user means regenerating both `updates-dictionary` and
   playbook then reruns the `pond-db` Job (`just pond-db` shows its
   log). The Dex client `pond` (confidential, code flow with PKCE
   S256, redirect `https://pond.<SITE_HOST>/oauth2/callback`, password grant
-  off), its client role `pond:owner` on the owner and nobody else, and
-  Secret `pond` come from the `pond-secrets` Job: nothing to create
+  off) is in `dex.yaml`, and Secret `pond` comes from the `pond-secrets`
+  Job (syncing `OIDC_CLIENT_SECRET` from `dex-clients`): nothing to create
   by hand, and `just pond-secrets` reruns it.
 - **Pond through Cloudflare (optional)**: [CLOUDFLARE.md](CLOUDFLARE.md).
   The Cloudflare side is made by `scripts/cloudflare-access.sh` and

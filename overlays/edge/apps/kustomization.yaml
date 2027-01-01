@@ -7,9 +7,10 @@
 # apps/vishnefske fails validate until it is deleted here (or allowed there),
 # instead of landing on a 1.8 GB node.
 #
-# Both site and aluda are patched below to pull their public, cosign-signed
-# GHCR images (imagePullPolicy: IfNotPresent), so an edge node needs no
-# Nix-preloaded images (see README.md here for details and airgap preload).
+# site, admin and aluda are patched below to pull their public, cosign-signed
+# GHCR images (imagePullPolicy: IfNotPresent), and dex already pulls upstream
+# GHCR by digest, so an edge node needs no Nix-preloaded images (see README.md
+# here for details and airgap preload).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -101,7 +102,7 @@ patches:
   # with enrolment off (503) and no NATS monitor (the channels page says
   # unavailable, /metrics reports pubsub_up 0). Like site, it pulls the
   # published GHCR image (publish-vishnefske-images.yml, built from
-  # vishnefske.com/ at 23de0a0, which reads OIDC_ISSUER) instead of a
+  # vishnefske.com/ at c48c05d, Dex-only OIDC_ISSUER) instead of a
   # NixOS-preloaded vishnefske/admin.
   - target: { kind: Deployment, name: admin }
     patch: |-
@@ -115,7 +116,7 @@ patches:
             securityContext: { supplementalGroups: null }
             containers:
               - name: admin
-                image: "ghcr.io/jvishnefske/vishnefske-admin:23de0a0@sha256:bd025548920a29d138b147d93541e7efa01bbca8891f3c2d2ce6ff203da5e856"
+                image: "ghcr.io/jvishnefske/vishnefske-admin:c48c05d@sha256:9c92675e7770152539e59b032abedba8a62f60b2beb683a5ea793bbbc12de463"
                 imagePullPolicy: IfNotPresent
                 env:
                   - { name: MW_PKI_KEY, $patch: delete }

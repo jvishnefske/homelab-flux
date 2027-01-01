@@ -48,7 +48,24 @@ account's **primary, verified** e-mail must equal it.
    aluda. Open `https://admin.vishnefske.com`: it redirects to Dex, then GitHub.
 
 The client secrets (`dex-clients`) are made in the cluster by the `dex-secrets`
-Job; each app's Secret Job copies its own.
+Job; `pomodoro`, `grafana`, and `gerrit` read their key directly from
+`dex-clients`, and `admin-secrets`, `express-secrets`, `fbot-stream-secrets`,
+and `pond-secrets` copy and sync their client secret from `dex-clients` without
+touching their other keys (PINs, session/cookie/signer/metrics secrets).
+
+### Full cluster (Wyse) cutover
+
+When the full cluster reconciles after migrating from Keycloak to Dex:
+
+1. Create `Secret/dex-github` as above (if not already present on that cluster).
+2. Run `scripts/deploy-site.sh` in the NixOS repo to build/preload Dex-capable
+   `vishnefske/{admin,pomodoro,gerrit,postgres}` images on the Wyse and bump
+   `apps/vishnefske/kustomization.yaml` (`images:`).
+3. Once `dex-secrets` and the app secret Jobs (`admin-secrets`,
+   `express-secrets`, `fbot-stream-secrets`, `pond-secrets`) finish patching
+   existing Secrets with the new `dex-clients` values, restart those
+   Deployments (`kubectl -n vishnefske rollout restart deploy/admin deploy/express deploy/fbot-stream deploy/pond`)
+   so pods pick up the synced client secrets.
 
 
 ## Gitea

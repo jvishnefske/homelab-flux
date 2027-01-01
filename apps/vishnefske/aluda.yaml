@@ -15,7 +15,7 @@
 # (its nix/serve.sh): it writes the page's config.json and the
 # Content-Security-Policy from the same values, so the page can connect to
 # its own origin, to what is named here and to nothing else.
-#   ALUDA_OIDC_ISSUER  the realm the page's device-grant sign-in goes to
+#   ALUDA_OIDC_ISSUER  the OIDC issuer the page's device-grant sign-in goes to
 #                      (the one `mwctl auth login` uses)
 #   ALUDA_ENDPOINT     the mesh endpoint; unset, because this site does
 #                      not run mw-wsgw yet. Set it here when it does.
