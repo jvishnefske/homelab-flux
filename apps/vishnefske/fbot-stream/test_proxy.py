@@ -376,10 +376,22 @@ class ProxyCase(unittest.TestCase):
             {"authorization_endpoint": "https://evil.example/auth"},
             {"token_endpoint": "https://evil.example/token"},
             {"token_endpoint": FakeDex.issuer + ".evil.example/token"},
+            {"token_endpoint": FakeDex.issuer.replace("http:", "https:") + "/token"},
+            {"token_endpoint": FakeDex.issuer + "/token?x=1"},
+            {"authorization_endpoint": FakeDex.issuer + "/auth#x"},
             {"token_endpoint": None},
         ):
             _, port = self.fresh(**doc)
             self.assertEqual(self.get("/auth/login", port=port)[0], 502, doc)
+
+    def test_discovered_paths_are_quoted(self):
+        cfg, port = self.fresh(authorization_endpoint=FakeDex.issuer + "/a uth\r\nX: y")
+        status, res, _ = self.get("/auth/login", port=port)
+        self.assertEqual(status, 302)
+        # urlsplit drops CR and LF; what is left is quoted.
+        self.assertEqual(cfg.endpoints["authorization_endpoint"], FakeDex.issuer + "/a%20uthX%3A%20y")
+        self.assertTrue(res.getheader("Location").startswith(FakeDex.issuer + "/a%20uthX%3A%20y?"))
+        self.assertIsNone(res.getheader("X"))
 
     def test_login_when_dex_is_down(self):
         cfg = proxy.Config(

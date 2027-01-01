@@ -21,6 +21,8 @@ spec:
       labels: { app: gitea }
     spec:
       nodeSelector: { kubernetes.io/hostname: wyse }
+      # Gitea never talks to the Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -75,8 +77,9 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           resources:
-            requests: { cpu: 50m, memory: 128Mi }
-            limits: { memory: 512Mi }
+            # ephemeral-storage: /tmp (the repositories are on gitea-data).
+            requests: { cpu: 50m, memory: 128Mi, ephemeral-storage: 64Mi }
+            limits: { memory: 512Mi, ephemeral-storage: 512Mi }
       volumes:
         - name: data
           persistentVolumeClaim: { claimName: gitea-data }
