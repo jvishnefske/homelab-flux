@@ -287,6 +287,7 @@ def fbot_stream_login(issuer, secret, owner):
     import threading
 
     sys.path.insert(0, str(HERE / "fbot-stream"))
+    sys.dont_write_bytecode = True  # no __pycache__ beside the ConfigMap's script
     import proxy
 
     proxy.Handler.log_message = lambda *a: None
