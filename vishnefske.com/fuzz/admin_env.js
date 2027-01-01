@@ -11,8 +11,7 @@ const SESSION_SECRET = 'fuzz-session-secret-0123456789abcdef';
 const OWNER_EMAIL = 'owner@example.test';
 const TRUSTED_PROXY = '10.0.0.0/8, 192.0.2.7, fd00::/8, ::1';
 const ROUTER_NAMES = ['mesh.updates.example.test', 'router.example.test', 'tool-router'];
-const KEYCLOAK_URL = 'https://auth.example.test';
-const KEYCLOAK_REALM = 'fuzzrealm';
+const OIDC_ISSUER = 'https://auth.example.test';
 const OIDC_CLIENT_ID = 'admin';
 
 Object.assign(process.env, {
@@ -20,8 +19,7 @@ Object.assign(process.env, {
   OWNER_EMAIL,
   TRUSTED_PROXY,
   ROUTER_NAMES: ROUTER_NAMES.join(','),
-  KEYCLOAK_URL,
-  KEYCLOAK_REALM,
+  OIDC_ISSUER,
   OIDC_CLIENT_ID,
   PUBLIC_URL: 'https://admin.example.test',
   OIDC_CLIENT_SECRET: 'fuzz-client-secret',
@@ -41,6 +39,6 @@ module.exports = {
   OWNER_EMAIL,
   TRUSTED_PROXY,
   ROUTER_NAMES,
-  OIDC_ISSUER: `${KEYCLOAK_URL}/realms/${KEYCLOAK_REALM}`,
+  OIDC_ISSUER,
   OIDC_CLIENT_ID,
 };

@@ -1,9 +1,9 @@
 'use strict';
 
-// Tests for the Keycloak OIDC login and logout of server.js.
+// Tests for the OIDC (Dex) login and logout of server.js.
 // Run: node --test pomodoro/app/   (Node 18+, no dependencies)
 //
-// A fake Keycloak serves the authorization endpoint (records the request and
+// A fake Dex serves the authorization endpoint (records the request and
 // redirects back with a code) and the token endpoint (returns an unsigned
 // id_token whose claims each test can tamper with).
 
@@ -19,19 +19,17 @@ const KC_PORT = 19201;
 const APP_PORT = 19210;
 const KC_URL = `http://127.0.0.1:${KC_PORT}`;
 const PUBLIC_URL = `http://127.0.0.1:${APP_PORT}`;
-const REALM = 'testrealm';
 const CLIENT_ID = 'pomodoro-test';
 const CLIENT_SECRET = 'test-client-secret';
 const OWNER = 'owner@example.com';
-const ISSUER = `${KC_URL}/realms/${REALM}`;
+const ISSUER = KC_URL; // Dex's issuer has no path
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pomodoro-test-'));
 
 Object.assign(process.env, {
   PORT: String(APP_PORT),
   OWNER_EMAIL: OWNER,
-  KEYCLOAK_URL: KC_URL,
-  KEYCLOAK_REALM: REALM,
+  OIDC_ISSUER: ISSUER,
   OIDC_CLIENT_ID: CLIENT_ID,
   OIDC_CLIENT_SECRET: CLIENT_SECRET,
   PUBLIC_URL,
@@ -42,7 +40,7 @@ Object.assign(process.env, {
 const { server } = require('./server.js');
 
 // ---------------------------------------------------------------------------
-// Fake Keycloak
+// Fake Dex
 // ---------------------------------------------------------------------------
 
 const codes = new Map(); // code -> { challenge, method, nonce, verifier? }
@@ -112,8 +110,8 @@ function createFakeProvider({ base, authPath, tokenPath, issuer }) {
 
 const kc = createFakeProvider({
   base: KC_URL,
-  authPath: `/realms/${REALM}/protocol/openid-connect/auth`,
-  tokenPath: `/realms/${REALM}/protocol/openid-connect/token`,
+  authPath: '/auth',
+  tokenPath: '/token',
   issuer: ISSUER,
 });
 
@@ -151,7 +149,7 @@ function isCleared(res, name) {
   return setCookies(res).some((s) => s.startsWith(`${name}=;`) && /Max-Age=0/.test(s));
 }
 
-// Run a full login: /login -> fake Keycloak auth -> /auth/callback.
+// Run a full login: /login -> fake Dex auth -> /auth/callback.
 async function login() {
   const start = await request(`${PUBLIC_URL}/login`);
   assert.strictEqual(start.status, 302);
@@ -193,7 +191,7 @@ test.beforeEach(() => {
 test('happy path: PKCE S256 + nonce, owner gets a session', async () => {
   const { authUrl, cb } = await login();
   const q = authUrl.searchParams;
-  assert.strictEqual(authUrl.origin + authUrl.pathname, `${ISSUER}/protocol/openid-connect/auth`);
+  assert.strictEqual(authUrl.origin + authUrl.pathname, `${ISSUER}/auth`);
   assert.strictEqual(q.get('code_challenge_method'), 'S256');
   assert.ok(q.get('nonce') && q.get('nonce').length >= 16, 'nonce present');
   assert.ok(q.get('state'), 'state present');
@@ -221,7 +219,7 @@ test('happy path: PKCE S256 + nonce, owner gets a session', async () => {
 });
 
 const refusals = [
-  ['wrong iss', (c) => ({ ...c, iss: 'http://evil.example/realms/testrealm' })],
+  ['wrong iss', (c) => ({ ...c, iss: 'http://evil.example' })],
   ['wrong aud', (c) => ({ ...c, aud: 'other-client' })],
   ['aud array without client', (c) => ({ ...c, aud: ['a', 'b'] })],
   ['wrong azp', (c) => ({ ...c, aud: [CLIENT_ID, 'other'], azp: 'other' })],
@@ -265,7 +263,7 @@ test('aud array containing the client with matching azp is accepted', async () =
   assert.ok(cookieValue(cb, 'pomodoro_session'));
 });
 
-test('denial at Keycloak (error=access_denied) clears the state cookie', async () => {
+test('denial at Dex (error=access_denied) clears the state cookie', async () => {
   const start = await request(`${PUBLIC_URL}/login`);
   const stateCookie = cookieValue(start, 'oauth_state');
   const state = new URL(start.headers.location).searchParams.get('state');
@@ -408,6 +406,27 @@ test('POST /api/timer refuses cross-site or non-JSON requests even with the owne
   }
 });
 
+test('a callback with a valid state but no code is refused and sets no session', async () => {
+  const start = await request(`${PUBLIC_URL}/login`);
+  const stateCookie = cookieValue(start, 'oauth_state');
+  const state = new URL(start.headers.location).searchParams.get('state');
+  const cb = await request(`${PUBLIC_URL}/auth/callback?state=${encodeURIComponent(state)}`, {
+    headers: { Cookie: `oauth_state=${stateCookie}` },
+  });
+  assert.strictEqual(cb.status, 400);
+  assert.match(cb.body, /Missing authorization code/);
+  assert.strictEqual(cookieValue(cb, 'pomodoro_session'), undefined);
+  assert.strictEqual(lastTokenRequest, null, 'nothing was sent to the token endpoint');
+});
+
+test('an undecodable cookie is ignored, not an error', async () => {
+  const session = await ownerSessionCookie();
+  const app = await request(`${PUBLIC_URL}/app`, {
+    headers: { Cookie: `junk=%E0%A4%A; pomodoro_session=${session}` },
+  });
+  assert.strictEqual(app.status, 200);
+});
+
 test('framing protection on /app', async () => {
   const session = await ownerSessionCookie();
   const app = await request(`${PUBLIC_URL}/app`, { headers: { Cookie: `pomodoro_session=${session}` } });
@@ -418,8 +437,8 @@ test('framing protection on /app', async () => {
 
 // ---------------------------------------------------------------------------
 // Generic OIDC_ISSUER (Dex): the app config is read at module load, so each
-// variant runs server.js as a child process against a fake Dex (no /realms;
-// /auth and /token).
+// variant runs server.js as a child process against a fake Dex
+// (/auth and /token).
 // ---------------------------------------------------------------------------
 
 const { spawn } = require('node:child_process');
@@ -494,12 +513,8 @@ test.describe('generic OIDC_ISSUER (Dex)', () => {
   let app;
   test.before(async () => {
     await new Promise((r) => dex.listen(DEX_PORT, '127.0.0.1', r));
-    // A trailing slash on OIDC_ISSUER is stripped; KEYCLOAK_* is ignored.
-    app = await startApp(DEX_APP_PORT, {
-      OIDC_ISSUER: `${DEX_URL}/`,
-      KEYCLOAK_URL: 'http://127.0.0.1:1',
-      KEYCLOAK_REALM: 'ignored',
-    });
+    // A trailing slash on OIDC_ISSUER is stripped.
+    app = await startApp(DEX_APP_PORT, { OIDC_ISSUER: `${DEX_URL}/` });
   });
   test.after(async () => {
     await app.stop();
@@ -516,8 +531,8 @@ test.describe('generic OIDC_ISSUER (Dex)', () => {
     assert.ok(cookieValue(cb, 'pomodoro_session'));
   });
 
-  test('rejects a token whose iss is the Keycloak-style realm URL', async () => {
-    tamper = (c) => ({ ...c, iss: `${DEX_URL}/realms/${REALM}` });
+  test('rejects a token whose iss is another path on the issuer origin', async () => {
+    tamper = (c) => ({ ...c, iss: `${DEX_URL}/other` });
     const { cb } = await loginAt(app.base);
     assert.strictEqual(cb.status, 403);
     assert.strictEqual(cookieValue(cb, 'pomodoro_session'), undefined);
@@ -595,43 +610,17 @@ test.describe('OIDC_AUTH_URL / OIDC_TOKEN_URL overrides', () => {
   });
 });
 
-test.describe('Keycloak config unchanged without OIDC_ISSUER', () => {
+test.describe('without OIDC_ISSUER', () => {
   let app;
   test.before(async () => {
-    app = await startApp(DEX_APP_PORT + 2, { KEYCLOAK_URL: KC_URL, KEYCLOAK_REALM: REALM });
+    app = await startApp(DEX_APP_PORT + 2, {});
   });
   test.after(() => app.stop());
 
-  test('uses the realm issuer and protocol/openid-connect endpoints', async () => {
-    const { authUrl, cb } = await loginAt(app.base);
-    assert.strictEqual(authUrl.origin + authUrl.pathname, `${ISSUER}/protocol/openid-connect/auth`);
-    assert.strictEqual(cb.status, 302);
-    assert.ok(cookieValue(cb, 'pomodoro_session'));
-  });
-
-  test('a Dex-style iss is refused', async () => {
-    tamper = (c) => ({ ...c, iss: KC_URL });
-    assert.strictEqual((await loginAt(app.base)).cb.status, 403);
-  });
-});
-
-test.describe('OIDC_ISSUER wins over KEYCLOAK_*', () => {
-  let app;
-  test.before(async () => {
-    await new Promise((r) => dex.listen(DEX_PORT, '127.0.0.1', r));
-    app = await startApp(DEX_APP_PORT + 3, {
-      OIDC_ISSUER: DEX_URL,
-      KEYCLOAK_URL: KC_URL,
-      KEYCLOAK_REALM: REALM,
-    });
-  });
-  test.after(async () => {
-    await app.stop();
-    await new Promise((r) => dex.close(r));
-  });
-
-  test('authorize goes to the generic issuer, not Keycloak', async () => {
-    const { authUrl } = await loginAt(app.base);
-    assert.strictEqual(authUrl.origin + authUrl.pathname, `${DEX_URL}/auth`);
+  test('the issuer is https://auth.vishnefske.com in the Dex layout', async () => {
+    const start = await request(`${app.base}/login`);
+    assert.strictEqual(start.status, 302);
+    const authUrl = new URL(start.headers.location);
+    assert.strictEqual(authUrl.origin + authUrl.pathname, 'https://auth.vishnefske.com/auth');
   });
 });

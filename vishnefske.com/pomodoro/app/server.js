@@ -2,7 +2,7 @@
 
 // Pomodoro timer service for vishnefske.com
 //
-// - Owner (OWNER_EMAIL) signs in through Keycloak (OIDC) and controls the timer.
+// - Owner (OWNER_EMAIL) signs in through Dex (OIDC) and controls the timer.
 // - Anyone can view the live timer status (no login required).
 // - Zero npm dependencies: built-in http + crypto + global fetch (Node 18+).
 // - State is persisted to ${DATA_DIR}/state.json so it survives restarts.
@@ -18,24 +18,14 @@ const path = require('path');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const OWNER_EMAIL = (process.env.OWNER_EMAIL || 'jvishnefske@gmail.com').toLowerCase();
-// OIDC provider. Either set OIDC_ISSUER (any provider, e.g. Dex at
-// https://auth.vishnefske.com; endpoints default to ${issuer}/auth and
-// ${issuer}/token, overridable with OIDC_AUTH_URL / OIDC_TOKEN_URL), or leave
-// it unset to use Keycloak: KEYCLOAK_URL is the public base URL (no trailing
-// slash) and the issuer is ${KEYCLOAK_URL}/realms/${KEYCLOAK_REALM}.
-// OIDC_ISSUER wins when both are set.
-const KEYCLOAK_URL = (process.env.KEYCLOAK_URL || 'https://auth.vishnefske.com').replace(/\/$/, '');
-const KEYCLOAK_REALM = process.env.KEYCLOAK_REALM || 'vishnefske';
+// OIDC provider: OIDC_ISSUER is its issuer (Dex at https://auth.vishnefske.com
+// by default). Endpoints default to ${issuer}/auth and ${issuer}/token (Dex's
+// layout), overridable with OIDC_AUTH_URL / OIDC_TOKEN_URL.
 const OIDC_CLIENT_ID = process.env.OIDC_CLIENT_ID || 'pomodoro';
 const OIDC_CLIENT_SECRET = process.env.OIDC_CLIENT_SECRET || '';
-const GENERIC_ISSUER = (process.env.OIDC_ISSUER || '').replace(/\/$/, '');
-const OIDC_ISSUER = GENERIC_ISSUER || `${KEYCLOAK_URL}/realms/${KEYCLOAK_REALM}`;
-const OIDC_AUTH_URL =
-  process.env.OIDC_AUTH_URL ||
-  (GENERIC_ISSUER ? `${GENERIC_ISSUER}/auth` : `${OIDC_ISSUER}/protocol/openid-connect/auth`);
-const OIDC_TOKEN_URL =
-  process.env.OIDC_TOKEN_URL ||
-  (GENERIC_ISSUER ? `${GENERIC_ISSUER}/token` : `${OIDC_ISSUER}/protocol/openid-connect/token`);
+const OIDC_ISSUER = (process.env.OIDC_ISSUER || 'https://auth.vishnefske.com').replace(/\/$/, '');
+const OIDC_AUTH_URL = process.env.OIDC_AUTH_URL || `${OIDC_ISSUER}/auth`;
+const OIDC_TOKEN_URL = process.env.OIDC_TOKEN_URL || `${OIDC_ISSUER}/token`;
 // Public origin, e.g. https://timer.vishnefske.com (no trailing slash).
 const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const REDIRECT_URI = `${PUBLIC_URL}/auth/callback`;
@@ -287,7 +277,7 @@ function readBody(req) {
 }
 
 // ---------------------------------------------------------------------------
-// Keycloak OIDC (authorization code flow)
+// OIDC login (authorization code flow)
 // ---------------------------------------------------------------------------
 
 // The authorization request carries a random `state` (CSRF), an OIDC `nonce`
@@ -385,7 +375,7 @@ async function handleCallback(req, res, url) {
     return fail(400, 'Login failed', 'Invalid OAuth state. <a href="/login">Try again</a>.');
   }
   if (url.searchParams.get('error')) {
-    // e.g. access_denied when the user cancels at Keycloak.
+    // e.g. access_denied when the user cancels at the provider.
     return fail(
       403,
       'Login cancelled',
@@ -422,7 +412,7 @@ async function handleCallback(req, res, url) {
       return fail(
         502,
         'Login failed',
-        'Could not exchange the login code with Keycloak. <a href="/login">Try again</a>.',
+        'Could not exchange the login code with the identity provider. <a href="/login">Try again</a>.',
       );
     }
     const tokens = await tokenResp.json();

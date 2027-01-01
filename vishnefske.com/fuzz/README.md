@@ -1,6 +1,6 @@
 # Fuzzing
 
-Coverage-guided fuzzing of the code that parses text from requests, from Keycloak and from
+Coverage-guided fuzzing of the code that parses text from requests, from Dex and from
 configuration: Jazzer.js for the admin console (`admin/app/server.js`) and atheris for the
 edge-ca signer (`admin/signer/edge-ca-signer.py`).
 

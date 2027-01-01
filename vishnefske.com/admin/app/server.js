@@ -1,7 +1,8 @@
 'use strict';
 
 // vishnefske admin: the owner's console for the edge pub/sub.
-// - Login: Keycloak (OIDC code flow with PKCE and a nonce, client "admin"); only OWNER_EMAIL
+// - Login: the OIDC provider at OIDC_ISSUER, Dex on this site (code flow with PKCE and a nonce,
+//   client "admin"); only OWNER_EMAIL
 //   with a verified email gets in. Sign-out is a same-origin POST.
 // - Channels: live connections and totals from the NATS monitor port (/varz, /connz).
 // - Certificates: the owner pastes a CSR (key made on their machine). The request is
@@ -11,7 +12,7 @@
 // - Audit: every request and every signer result is appended to audit.log.
 // - /metrics (bearer METRICS_TOKEN) for Prometheus. Grafana panels are embedded from GRAFANA_URL.
 // - Enrolment: POST /api/enroll takes a CSR with the operator's bearer token from
-//   `mwctl auth token` (Keycloak, checked by introspection) and signs it at once with the
+//   `mwctl auth token` (Dex, checked by introspection) and signs it at once with the
 //   mesh CA key on the TPM. `profile` says which mesh certificate: a board's (node), an
 //   operator tool's (tool) or the router's TLS certificate (router, names from ROUTER_NAMES).
 //   This server never touches the TPM itself: it runs `mw-pki` (middleware repo), whose CA
@@ -37,17 +38,13 @@ const SECURE_COOKIES = PUBLIC_URL.startsWith('https://');
 const REDIRECT_URI = `${PUBLIC_URL}/auth/callback`;
 
 const OWNER_EMAIL = (env.OWNER_EMAIL || '').toLowerCase();
-const KEYCLOAK_URL = (env.KEYCLOAK_URL || 'https://auth.vishnefske.com').replace(/\/$/, '');
-const KEYCLOAK_REALM = env.KEYCLOAK_REALM || 'vishnefske';
 const OIDC_CLIENT_ID = env.OIDC_CLIENT_ID || 'admin';
 const OIDC_CLIENT_SECRET = env.OIDC_CLIENT_SECRET || '';
-// OIDC_ISSUER (Dex or any provider) wins; endpoints then default to Dex's layout and can each be
-// overridden. Without it the Keycloak realm URL and its protocol/openid-connect paths are used.
-const GENERIC_ISSUER = (env.OIDC_ISSUER || '').replace(/\/$/, '');
-const OIDC_ISSUER = GENERIC_ISSUER || `${KEYCLOAK_URL}/realms/${KEYCLOAK_REALM}`;
-const OIDC_ENDPOINT_BASE = GENERIC_ISSUER || `${OIDC_ISSUER}/protocol/openid-connect`;
-const OIDC_AUTH_URL = env.OIDC_AUTH_URL || `${OIDC_ENDPOINT_BASE}/auth`;
-const OIDC_TOKEN_URL = env.OIDC_TOKEN_URL || `${OIDC_ENDPOINT_BASE}/token`;
+// The OIDC provider's issuer (Dex: https://auth.<site>). Its endpoints default to Dex's layout
+// (<issuer>/auth, /token, /token/introspect) and can each be overridden.
+const OIDC_ISSUER = (env.OIDC_ISSUER || 'https://auth.vishnefske.com').replace(/\/$/, '');
+const OIDC_AUTH_URL = env.OIDC_AUTH_URL || `${OIDC_ISSUER}/auth`;
+const OIDC_TOKEN_URL = env.OIDC_TOKEN_URL || `${OIDC_ISSUER}/token`;
 
 const SESSION_SECRET = env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // admin sessions: 12 hours
@@ -67,7 +64,7 @@ const AUDIT_MAX_BYTES = parseInt(env.AUDIT_MAX_BYTES || String(10 * 1024 * 1024)
 const TRUSTED_PROXIES = parseProxies(env.TRUSTED_PROXY || '');
 
 // Enrolment (POST /api/enroll). Off until MW_PKI_BIN, MW_PKI_KEY and MW_PKI_CA are set.
-const OIDC_INTROSPECT_URL = env.OIDC_INTROSPECT_URL || `${OIDC_ENDPOINT_BASE}/token/introspect`;
+const OIDC_INTROSPECT_URL = env.OIDC_INTROSPECT_URL || `${OIDC_ISSUER}/token/introspect`;
 const ENROLL_CLIENT_ID = env.ENROLL_CLIENT_ID || 'mwctl'; // the client the token must come from
 const ENROLL_AUDIENCE = env.ENROLL_AUDIENCE || OIDC_CLIENT_ID; // and be meant for (an audience mapper)
 const MW_PKI_BIN = env.MW_PKI_BIN || '';
@@ -313,7 +310,7 @@ function readBody(req, limit) {
 }
 
 // ---------------------------------------------------------------------------
-// Keycloak OIDC login (authorization code flow with PKCE S256 and a nonce)
+// OIDC login (authorization code flow with PKCE S256 and a nonce)
 // ---------------------------------------------------------------------------
 
 const LOGIN_STATE_TTL_MS = 10 * 60 * 1000;
@@ -372,7 +369,7 @@ function decodeJwt(jwt) {
 }
 
 // Why the ID token's claims do not belong to this login, or null when they do (OIDC Core 3.1.3.7).
-// The token comes straight from Keycloak's token endpoint over TLS in exchange for our code and
+// The token comes straight from the provider's token endpoint over TLS in exchange for our code and
 // client secret, which the spec accepts in place of checking the signature; these checks keep a
 // token for another client, issuer or login from being accepted.
 function idTokenRefusal(c, nonce) {
@@ -390,21 +387,21 @@ function loginFail(res, status, text) {
   return send(res, status, text, { 'Content-Type': 'text/plain', 'Set-Cookie': CLEAR_STATE });
 }
 
-// When Keycloak will not issue a code at all it redirects here with `error`, `error_description`
+// When the provider will not issue a code at all it redirects here with `error`, `error_description`
 // and the state, and no code (RFC 6749 4.1.2.1, OIDC Core 3.1.2.6). Saying "invalid login state"
-// for that hides the cause: a realm that answers invalid_scope looks exactly like a forged
+// for that hides the cause: a provider that answers invalid_scope looks exactly like a forged
 // callback. The error code is shown, so the owner can see what to fix.
 const OIDC_ERROR_RE = /^[a-z_]{1,64}$/; // the shape of the codes the specs define
 
 // The page and the log carry nothing but the code, and only in the specs' shape. Everything in
-// that redirect is attacker-controllable, and error_description is Keycloak's prose, which is no
+// that redirect is attacker-controllable, and error_description is the provider's prose, which is no
 // more ours to copy than the token endpoint's body; the code alone names the cause.
 function oidcErrorText(raw) {
   const code = OIDC_ERROR_RE.test(raw) ? raw : 'error';
-  // access_denied is the one refusal that is the person's own: they cancelled, or the realm will
+  // access_denied is the one refusal that is the person's own: they cancelled, or the provider will
   // not let this account in. Nothing is wrong with the request, so 403, not 400. Every other code
   // (invalid_scope, unauthorized_client, unsupported_response_type) means our authorization
-  // request was not one Keycloak would honour: 400, as for a callback we cannot make sense of.
+  // request was not one the provider would honour: 400, as for a callback we cannot make sense of.
   if (code === 'access_denied') {
     return {
       code,
@@ -454,9 +451,9 @@ async function handleCallback(req, res, url) {
       signal: AbortSignal.timeout(10000),
     });
     if (!tokenResp.ok) {
-      // Only the status: the body is Keycloak's, and is not ours to copy into logs.
+      // Only the status: the body is the provider's, and is not ours to copy into logs.
       console.error(`[admin] token exchange failed: HTTP ${tokenResp.status}`);
-      return loginFail(res, 502, 'Could not complete login with Keycloak.');
+      return loginFail(res, 502, 'Could not complete login with the identity provider.');
     }
     const claims = decodeJwt((await tokenResp.json()).id_token || '');
     const refusal = idTokenRefusal(claims, login.nonce);
@@ -608,7 +605,7 @@ function enrollConfigured() {
   return Boolean(MW_PKI_BIN && MW_PKI_KEY && MW_PKI_CA && OIDC_CLIENT_SECRET && OWNER_EMAIL);
 }
 
-// Keycloak's view of the token (RFC 7662). The admin client authenticates with its secret.
+// The provider's view of the token (RFC 7662). The admin client authenticates with its secret.
 async function introspect(token) {
   const basic = Buffer.from(
     `${encodeURIComponent(OIDC_CLIENT_ID)}:${encodeURIComponent(OIDC_CLIENT_SECRET)}`,
@@ -624,7 +621,7 @@ async function introspect(token) {
 }
 
 // Dex (RFC 7662 at /token/introspect) answers with `email`, `email_verified` and `azp` nested
-// under `ext`, where Keycloak puts them at the top. Lift exactly those three, and only when the
+// under `ext`, where other providers put them at the top. Lift exactly those three, and only when the
 // top level lacks them, so `ext` can never override `active`, `iss`, `aud` or `client_id`.
 function flattenIntrospection(c) {
   if (!c || typeof c !== 'object' || !c.ext || typeof c.ext !== 'object') return c;
@@ -639,8 +636,8 @@ function flattenIntrospection(c) {
 function enrollRefusal(c) {
   if (!c || c.active !== true) return 'the token is not active';
   if (c.iss !== OIDC_ISSUER) return 'the token is from another issuer';
-  // Dex and Keycloak both report the same client in `azp` and `client_id`; a token where they
-  // disagree is not one either issued.
+  // Dex reports the same client in `azp` and `client_id`; a token where they disagree is not
+  // one it issued.
   if (c.azp && c.client_id && c.azp !== c.client_id) return 'the token names two different clients';
   if ((c.azp || c.client_id) !== ENROLL_CLIENT_ID) return `the token is not from client ${ENROLL_CLIENT_ID}`;
   const aud = Array.isArray(c.aud) ? c.aud : c.aud ? [c.aud] : [];

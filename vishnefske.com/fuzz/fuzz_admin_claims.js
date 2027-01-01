@@ -1,6 +1,6 @@
 'use strict';
 
-// Text the admin console takes from Keycloak or from a redirect and turns into decisions or
+// Text the admin console takes from Dex or from a redirect and turns into decisions or
 // output (admin/app/server.js): the ID token's payload (decodeJwt + idTokenRefusal), the
 // `error` code of a refused login (oidcErrorText) and Prometheus label values (labelValue).
 
