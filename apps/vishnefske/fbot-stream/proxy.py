@@ -166,6 +166,20 @@ def id_token_claims(token: str) -> dict:
     return json.loads(unb64(token.split(".")[1]))
 
 
+def endpoint(cfg: Config, name: str, value) -> str:
+    """One endpoint of the discovery document, rebuilt from the issuer's origin
+    and its own percent-quoted path (raises ValueError when it is not on that
+    origin, or has a query or a fragment)."""
+    if not isinstance(value, str):
+        raise ValueError(f"{name} is not a URL")
+    url = urllib.parse.urlsplit(value)
+    if f"{url.scheme}://{url.netloc}" != cfg.issuer_origin or not url.path.startswith("/"):
+        raise ValueError(f"{name} is not on the issuer's origin")
+    if url.query or url.fragment:
+        raise ValueError(f"{name} has a query or a fragment")
+    return cfg.issuer_origin + urllib.parse.quote(url.path, safe="/")
+
+
 def discover(cfg: Config) -> dict:
     """The provider's authorization and token endpoints, from its discovery document.
 
@@ -173,9 +187,8 @@ def discover(cfg: Config) -> dict:
     document cannot be had or does not describe cfg.issuer: its `issuer` must be
     ours exactly (OpenID Connect Discovery 4.3), and both endpoints must be on
     the issuer's own origin, so a wrong document cannot send the browser, or
-    the client secret, anywhere else. Each endpoint is rebuilt from the
-    issuer's origin and its own percent-quoted path, with no query or
-    fragment, so nothing else from the document reaches a header or a URL.
+    the client secret, anywhere else. Each endpoint is rebuilt (endpoint()), so
+    nothing else from the document reaches a header or a URL.
     """
     if cfg.endpoints is None:
         url = f"{cfg.issuer}/.well-known/openid-configuration"
@@ -183,18 +196,8 @@ def discover(cfg: Config) -> dict:
             doc = json.load(res)
         if not isinstance(doc, dict) or doc.get("issuer") != cfg.issuer:
             raise ValueError("the discovery document is for another issuer")
-        endpoints = {}
-        for name in ("authorization_endpoint", "token_endpoint"):
-            value = doc[name]
-            if not isinstance(value, str):
-                raise ValueError(f"{name} is not a URL")
-            url = urllib.parse.urlsplit(value)
-            if f"{url.scheme}://{url.netloc}" != cfg.issuer_origin or not url.path.startswith("/"):
-                raise ValueError(f"{name} is not on the issuer's origin")
-            if url.query or url.fragment:
-                raise ValueError(f"{name} has a query or a fragment")
-            endpoints[name] = cfg.issuer_origin + urllib.parse.quote(url.path, safe="/")
-        cfg.endpoints = endpoints
+        names = ("authorization_endpoint", "token_endpoint")
+        cfg.endpoints = {name: endpoint(cfg, name, doc[name]) for name in names}
     return cfg.endpoints
 
 
