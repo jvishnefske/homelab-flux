@@ -47,6 +47,25 @@ storage:
       mode: 0600
       contents:
         local: cluster-vars.yaml
+    # ARTIFACT=local only: the throwaway cosign public key the local
+    # OCIRepository verifies against (a comment-only file otherwise).
+    - path: /var/lib/rancher/k3s/server/manifests/02-cosign-pub.yaml
+      mode: 0600
+      contents:
+        local: cosign-pub.yaml
+
+    # The host's registry (QEMU guestfwd 10.0.2.101:5000, run.sh) holds the
+    # digest-pinned GHCR app images; containerd falls back to ghcr.io itself
+    # when it is not there (SOURCE=live). Measured: containerd pulls GHCR
+    # through QEMU user networking at ~0.2 MiB/s, curl the same blob at 30 MB/s.
+    - path: /etc/rancher/k3s/registries.yaml
+      mode: 0644
+      contents:
+        inline: |
+          mirrors:
+            ghcr.io:
+              endpoint:
+                - http://10.0.2.101:5000
 
     - path: /usr/local/bin/cache-images
       mode: 0755
@@ -147,6 +166,10 @@ systemd:
         RestartSec=5s
         ExecStartPre=-/sbin/modprobe br_netfilter
         ExecStartPre=-/sbin/modprobe overlay
+        # Under QEMU restrict=on (or an isolated LAN with no router), DHCPv4 omits
+        # a default gateway while IPv6 RA still advertises one; without an IPv4
+        # default route k3s flips to ::1 and fails to restart on an IPv4 datastore.
+        ExecStartPre=/bin/sh -c 'ip -4 route show default | grep -q . || { set -- $$(ip -4 -o route show scope link); [ -n "$$3" ] && ip route replace default dev "$$3"; } || true'
         ExecStart=/usr/local/bin/k3s server --disable=metrics-server
 
         [Install]

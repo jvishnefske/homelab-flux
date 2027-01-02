@@ -1,9 +1,10 @@
 image ghcr.io/fluxcd/helm-controller:v1.6.4
 image ghcr.io/fluxcd/kustomize-controller:v1.9.5
 image ghcr.io/fluxcd/source-controller:v1.9.5
+mirror ghcr.io/jvishnefske/aluda-app:f02e3b3@sha256:e023d9075d7ce47e853e5017474655503ae6b16318b5ed6ffa3ad71416dd522c
+mirror ghcr.io/jvishnefske/vishnefske-site:23de0a0@sha256:85e08923f56684a81671f84d822b47806a22e1b96f0469eb02254ec8a0a8fe54
 image quay.io/jetstack/cert-manager-acmesolver:v1.21.3
 image quay.io/jetstack/cert-manager-cainjector:v1.21.3
 image quay.io/jetstack/cert-manager-controller:v1.21.3
 image quay.io/jetstack/cert-manager-startupapicheck:v1.21.3
 image quay.io/jetstack/cert-manager-webhook:v1.21.3
-standin vishnefske/site:cc0ae04
