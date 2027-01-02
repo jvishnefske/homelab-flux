@@ -23,7 +23,7 @@ account's **primary, verified** e-mail must equal it.
 | grafana | `ROLE_ATTRIBUTE_PATH` + `ROLE_ATTRIBUTE_STRICT`: anyone else is refused |
 | pond | oauth2-proxy's e-mail file (`pond-owner`) |
 | express | policy grant `email:<owner>` (was group `express-admins`); others get `public/**` subscribe only |
-| gerrit | the oauth plugin's `dex` provider (`DEX_URL`); first account to log in is administrator. Needs the image from vishnefske.com PR #11 (its entrypoint now requires `DEX_URL`). Wyse only |
+| gerrit | the oauth plugin's `dex` provider (`DEX_URL`); first account to log in is administrator. Wyse only. The plugin asks for `/dex/auth` and `/dex/token`, which `gerrit.yaml`'s IngressRoute `gerrit-dex` maps onto Dex's `/auth` and `/token` |
 
 ## Your steps (once)
 
@@ -58,9 +58,14 @@ touching their other keys (PINs, session/cookie/signer/metrics secrets).
 When the full cluster reconciles after migrating from Keycloak to Dex:
 
 1. Create `Secret/dex-github` as above (if not already present on that cluster).
-2. Run `scripts/deploy-site.sh` in the NixOS repo to build/preload Dex-capable
-   `vishnefske/{admin,pomodoro,gerrit,postgres}` images on the Wyse and bump
-   `apps/vishnefske/kustomization.yaml` (`images:`).
+2. `pomodoro` and `gerrit` need nothing: their manifests pin the published,
+   Dex-only GHCR images by digest and the node pulls them. For the rest, run
+   `scripts/deploy-site.sh` in the NixOS repo to build/preload Dex-capable
+   `vishnefske/{admin,postgres}` images on the Wyse and bump
+   `apps/vishnefske/kustomization.yaml` (`images:`). That script must not be
+   handed `vishnefske/pomodoro` or `vishnefske/gerrit` any more (it stops on
+   a name `images:` does not list): the NixOS config's `services.k3s.images`
+   for the Wyse leaves those two out.
 3. Once `dex-secrets` and the app secret Jobs (`admin-secrets`,
    `express-secrets`, `fbot-stream-secrets`, `pond-secrets`) finish patching
    existing Secrets with the new `dex-clients` values, restart those
@@ -114,13 +119,25 @@ GitHub connector replaced by Dex's mockCallback connector. It checks:
 - The fbot-stream proxy (`fbot-stream/proxy.py`, the real script) finds Dex
   through its discovery document, logs the owner in through it, and refuses
   a login that is not the owner's.
+- pomodoro, started from the image `pomodoro.yaml` pins with the
+  Deployment's env, logs the owner in through Dex and opens `/app`; with
+  another `OWNER_EMAIL` the same login is refused (403, no session).
+- Gerrit, started from the image `gerrit.yaml` pins with the Deployment's
+  env, completes a login through Dex and creates the account with Dex's
+  e-mail. Dex answers 404 under `/dex`, so this goes through a stand-in for
+  `gerrit.yaml`'s IngressRoute and Middleware that is built from those two
+  objects (same paths, same prefix stripped), and the test fails if the
+  plugin asks for a `/dex/...` path the route does not match.
 
 Dex's introspection endpoint does not authenticate the caller (a wrong
 client secret still gets an answer). Admin only reads it, so this exposes
 nothing admin relies on, but any holder of a token can introspect it.
 
-Not tested here: the real GitHub login, certificate issuance, and the apps
-themselves against Dex on the cluster.
+Not tested here: the real GitHub login, certificate issuance, Traefik itself
+applying the `gerrit-dex` route (the test applies what the objects say), and
+the apps against Dex on the cluster. Gerrit needs `name` and `email` in the
+id_token; Dex's GitHub connector sends the profile name, or the login when
+the profile has none.
 
 ## Keycloak: deleted (migration notes)
 

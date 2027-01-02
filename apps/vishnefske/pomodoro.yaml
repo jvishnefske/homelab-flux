@@ -1,5 +1,10 @@
 # Pomodoro timer: owner logs in through Dex (OIDC, client `pomodoro`),
 # anyone can watch.
+# The image is the published one (publish-vishnefske-images.yml builds it
+# from vishnefske.com/ on main, cosign-signed), pinned by digest and pulled
+# by the node: nothing has to be preloaded. To move to a newer build, take
+# the tag and digest from that workflow's run and change them here;
+# apps/vishnefske/dex-test.py logs in through Dex with whatever is pinned.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -29,8 +34,8 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: pomodoro
-          image: vishnefske/pomodoro:set-in-kustomization
-          imagePullPolicy: Never
+          image: ghcr.io/jvishnefske/vishnefske-pomodoro:c48c05d@sha256:08abc0d2299d49bfa98f308a5c493b979e78cc45bb13cae312cc9a4a626355d0
+          imagePullPolicy: IfNotPresent
           env:
             - { name: PUBLIC_URL, value: "https://timer.${SITE_HOST}" }
             - { name: OWNER_EMAIL, value: "${POMODORO_OWNER_EMAIL}" }

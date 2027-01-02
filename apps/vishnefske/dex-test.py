@@ -14,10 +14,20 @@ the site depends on are driven over HTTP:
   console's enrolment check requires (vishnefske.com/admin/app/server.js,
   enrollRefusal) -- checked through Dex's introspection, as admin does it;
 - the fbot-stream proxy (fbot-stream/proxy.py, the real code) finds Dex by
-  discovery, logs the owner in through it and refuses anyone else.
+  discovery, logs the owner in through it and refuses anyone else;
+- pomodoro, run from the image pomodoro.yaml pins with the Deployment's env,
+  logs the owner in through Dex and refuses anyone else;
+- Gerrit, run from the image gerrit.yaml pins with the Deployment's env, logs
+  in through Dex: its oauth plugin asks for <DEX_URL>/dex/auth and
+  /dex/token, which Dex does not serve, so the login goes through a stand-in
+  for the Traefik route in gerrit.yaml (IngressRoute gerrit-dex, Middleware
+  gerrit-dex-prefix) built from those two objects.
 
 Needs python3 with PyYAML and the Dex binary: DEX_BIN, or `crane` on PATH to
-extract it from the image dex.yaml pins. `just dex-test`; CI job `dex`.
+extract it from the image dex.yaml pins. The two app images run under docker
+when its daemon answers (CI), otherwise from a `crane export` of the image
+in a user namespace (`unshare -Urm` + chroot; needs crane and a free port
+8080 for Gerrit, which listens nowhere else). `just dex-test`; CI job `dex`.
 """
 
 import base64
@@ -27,16 +37,20 @@ import os
 import pathlib
 import re
 import secrets
+import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import yaml
 
@@ -65,15 +79,15 @@ def check(name, cond, detail=""):
         bad(f"{name}{': ' + detail if detail else ''}")
 
 
-def docs():
-    return [d for d in yaml.safe_load_all(MANIFEST.read_text()) if d]
+def docs(manifest=MANIFEST):
+    return [d for d in yaml.safe_load_all(manifest.read_text()) if d]
 
 
-def find(kind, name):
-    for d in docs():
+def find(kind, name, manifest=MANIFEST):
+    for d in docs(manifest):
         if d["kind"] == kind and d["metadata"]["name"] == name:
             return d
-    raise SystemExit(f"{MANIFEST.name} has no {kind}/{name}")
+    raise SystemExit(f"{manifest.name} has no {kind}/{name}")
 
 
 def dex_binary(image, work):
@@ -332,6 +346,414 @@ def fbot_stream_login(issuer, secret, owner):
         server.server_close()
 
 
+# ---------------------------------------------------------------------------
+# The app images (pomodoro, gerrit), run as their Deployments run them
+# ---------------------------------------------------------------------------
+
+
+def app_container(manifest, name):
+    """The Deployment's one container, and its image (which must be pinned)."""
+    container = find("Deployment", name, HERE / manifest)["spec"]["template"]["spec"][
+        "containers"
+    ][0]
+    image = container["image"]
+    check(
+        f"{name}'s image is a registry image pinned by digest, pulled if absent",
+        re.fullmatch(
+            r"ghcr\.io/[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}", image
+        )
+        is not None
+        and container.get("imagePullPolicy") == "IfNotPresent",
+        f"{image} {container.get('imagePullPolicy')}",
+    )
+    return container, image
+
+
+def app_env(container, values, secret_values):
+    """The container's env with ${SITE_HOST}-style values replaced by the
+    test's (`values`, keyed by the manifest's literal value) and Secret
+    references by `secret_values` (keyed by (secret name, key)). A value or
+    reference this test does not know is an error: the manifest changed."""
+    env = {}
+    for e in container["env"]:
+        if "valueFrom" in e:
+            ref = e["valueFrom"]["secretKeyRef"]
+            env[e["name"]] = secret_values[(ref["name"], ref["key"])]
+        else:
+            env[e["name"]] = values.get(e["value"], e["value"])
+            if "${" in env[e["name"]]:
+                raise SystemExit(f"{e['name']}={e['value']}: no test value for it")
+    return env
+
+
+def docker_usable():
+    docker = shutil.which("docker")
+    if not docker:
+        return None
+    try:
+        up = subprocess.run([docker, "info"], capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return docker if up.returncode == 0 else None
+
+
+def image_rootfs(image, work, name):
+    """`crane export` of the image, unpacked, and the image's config."""
+    crane = shutil.which("crane")
+    if not crane:
+        raise SystemExit(f"{name}: no docker daemon, so crane must be on PATH")
+    config = json.loads(
+        subprocess.run(
+            [crane, "config", "--platform", "linux/amd64", image],
+            capture_output=True,
+            check=True,
+        ).stdout
+    )["config"]
+    root = work / f"rootfs-{name}"
+    root.mkdir()
+    export = subprocess.Popen(
+        [crane, "export", "--platform", "linux/amd64", image, "-"],
+        stdout=subprocess.PIPE,
+    )
+    # tar, not tarfile: the images are Nix closures, full of absolute symlinks.
+    untar = subprocess.run(["tar", "-x", "-C", str(root)], stdin=export.stdout)
+    if export.wait() != 0 or untar.returncode != 0:
+        raise SystemExit(f"{name}: could not export {image}")
+    return root, config
+
+
+def start_image(image, name, env, writable, work, log):
+    """Start the image as the pod would: its entrypoint, the given env, a
+    read-only root with tmpfs on the `writable` paths (the PVC and emptyDir
+    mounts), the host's network. Returns a function that stops it."""
+    docker = docker_usable()
+    if docker:
+        cname = f"dex-test-{name}-{os.getpid()}"
+        argv = [docker, "run", "--rm", "--name", cname, "--network", "host"]
+        argv += ["--read-only", "--user", "1000:1000"]
+        for path in writable:
+            argv += ["--tmpfs", f"{path}:exec,uid=1000,gid=1000"]
+        for k in env:
+            argv += ["-e", k]  # value from this process's environment, not argv
+        proc = subprocess.Popen(
+            argv + [image],
+            env={**os.environ, **env},
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+
+        def stop():
+            subprocess.run([docker, "kill", cname], capture_output=True)
+            proc.wait(30)
+
+        return proc, stop
+
+    root, config = image_rootfs(image, work, name)
+    image_env = dict(e.split("=", 1) for e in config.get("Env") or [])
+    command = (config.get("Entrypoint") or []) + (config.get("Cmd") or [])
+    mounts = "".join(
+        f"mkdir -p {shlex.quote(str(root) + p)} && mount -t tmpfs tmpfs {shlex.quote(str(root) + p)} && "
+        for p in writable
+    )
+    # The mounts need the host's tools, the image's command the image's PATH.
+    run_env = {**image_env, **env}
+    image_path = run_env.get("PATH", "/bin")
+    run_env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
+    script = (
+        f"mkdir -p {shlex.quote(str(root))}/proc {shlex.quote(str(root))}/dev && "
+        f"mount --rbind /proc {shlex.quote(str(root))}/proc && "
+        f"mount --rbind /dev {shlex.quote(str(root))}/dev && "
+        f"{mounts}chroot=$(command -v chroot) && "
+        f'PATH={shlex.quote(image_path)} exec "$chroot" {shlex.quote(str(root))} {shlex.join(command)}'
+    )
+    proc = subprocess.Popen(
+        [shutil.which("unshare") or "unshare", "-Urm", "sh", "-c", script],
+        env=run_env,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+    def stop():
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(30)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(10)
+
+    return proc, stop
+
+
+def wait_http(url, proc, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and proc.poll() is None:
+        try:
+            if request(url)[0] == 200:
+                return True
+        except OSError:
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def get_with_cookies(url, cookies, host=None):
+    """One GET, no redirects followed; `cookies` (a dict) is sent and updated
+    by hand, because the apps set Secure cookies and the test speaks http."""
+    req = urllib.request.Request(url)
+    if cookies:
+        req.add_header("Cookie", "; ".join(f"{k}={v}" for k, v in cookies.items()))
+    if host:
+        req.add_header("Host", host)
+        req.add_header("X-Forwarded-Proto", "https")
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=60) as r:
+            status, headers, body = r.status, r.headers, r.read().decode()
+    except urllib.error.HTTPError as e:
+        status, headers, body = e.code, e.headers, e.read().decode()
+    for c in headers.get_all("Set-Cookie") or []:
+        k, _, v = c.split(";")[0].partition("=")
+        if v and "max-age=0" not in c.lower():
+            cookies[k.strip()] = v
+        else:
+            cookies.pop(k.strip(), None)
+    return status, headers, body
+
+
+def pomodoro_login(base, issuer, public):
+    """/login on the running pomodoro, Dex's redirects, then the callback.
+    Returns (status of the callback, cookies the browser would then hold)."""
+    import http.cookiejar
+
+    cookies = {}
+    status, headers, _ = get_with_cookies(f"{base}/login", cookies)
+    if status != 302 or not headers["Location"].startswith(f"{issuer}/auth?"):
+        return f"/login answered {status} to {headers.get('Location')}", cookies
+    _, landed, body = follow(headers["Location"], issuer, http.cookiejar.CookieJar())
+    if not landed.startswith(f"{public}/auth/callback?"):
+        return f"ended at {landed}: {body[:200]}", cookies
+    status, _, _ = get_with_cookies(base + landed.removeprefix(public), cookies)
+    return status, cookies
+
+
+def pomodoro_checks(issuer, secret, work):
+    container, image = app_container("pomodoro.yaml", "pomodoro")
+    public = f"https://timer.{SITE_HOST}"
+    for owner, expect in ((OWNER, 302), ("someone@else.example", 403)):
+        port = free_port()
+        env = app_env(
+            container,
+            {
+                "https://timer.${SITE_HOST}": public,
+                "${POMODORO_OWNER_EMAIL}": owner,
+                "https://auth.${SITE_HOST}": issuer,
+            },
+            {
+                ("pomodoro", "SESSION_SECRET"): secrets.token_hex(16),
+                ("dex-clients", "pomodoro"): secret,
+            },
+        )
+        env["PORT"] = str(port)  # the image's default is 8080, Gerrit's too
+        logfile = work / f"pomodoro-{expect}.log"
+        proc, stop = start_image(
+            image, f"pomodoro-{expect}", env, ["/data", "/tmp"], work, logfile.open("w")
+        )
+        try:
+            base = f"http://127.0.0.1:{port}"
+            if not wait_http(f"{base}/healthz", proc, 120):
+                bad(f"pomodoro's image starts: {logfile.read_text()[-1500:]}")
+                return
+            status, cookies = pomodoro_login(base, issuer, public)
+            if expect == 302:
+                check(
+                    "pomodoro (the pinned image) logs the owner in through Dex",
+                    status == 302 and "pomodoro_session" in cookies,
+                    f"{status} {sorted(cookies)} {logfile.read_text()[-500:]}",
+                )
+                status, _, _ = get_with_cookies(f"{base}/app", cookies)
+                check("the session opens the owner's page", status == 200, str(status))
+            else:
+                check(
+                    "pomodoro refuses a Dex login that is not the owner's",
+                    status == 403 and "pomodoro_session" not in cookies,
+                    f"{status} {sorted(cookies)}",
+                )
+        finally:
+            stop()
+
+
+def gerrit_route():
+    """What gerrit.yaml's Traefik route does, read from its two objects:
+    (the paths IngressRoute gerrit-dex matches, the prefix its Middleware
+    strips, the Service it forwards to)."""
+    manifest = HERE / "gerrit.yaml"
+    route = find("IngressRoute", "gerrit-dex", manifest)["spec"]
+    strip = find("Middleware", "gerrit-dex-prefix", manifest)["spec"]["stripPrefix"]
+    (rule,) = route["routes"]
+    check(
+        "gerrit-dex routes auth.<site> through the gerrit-dex-prefix middleware to Dex",
+        rule["match"].startswith("Host(`auth.${SITE_HOST}`) && ")
+        and rule["middlewares"] == [{"name": "gerrit-dex-prefix"}]
+        and rule["services"] == [{"name": "dex", "port": 80}]
+        and route["tls"] == {"secretName": "dex-tls"},
+        str(route),
+    )
+    (prefix,) = strip["prefixes"]
+    return set(re.findall(r"Path\(`([^`]+)`\)", rule["match"])), prefix
+
+
+def start_front(dex, paths, prefix):
+    """auth.<site> as Traefik serves it: everything goes to Dex unchanged
+    (Ingress dex), except `paths`, which lose `prefix` first (gerrit-dex)."""
+
+    class Front(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def forward(self):
+            path, _, query = self.path.partition("?")
+            if path in paths:
+                path = path.removeprefix(prefix)
+            self.seen.append(self.path.partition("?")[0])
+            length = int(self.headers.get("Content-Length") or 0)
+            req = urllib.request.Request(
+                dex + path + ("?" + query if query else ""),
+                data=self.rfile.read(length) if length else None,
+                method=self.command,
+            )
+            for h in ("Authorization", "Content-Type", "Cookie", "Accept"):
+                if self.headers.get(h):
+                    req.add_header(h, self.headers[h])
+            try:
+                res = urllib.request.build_opener(NoRedirect).open(req, timeout=30)
+            except urllib.error.HTTPError as e:
+                res = e
+            body = res.read()
+            self.send_response(res.status)
+            for k, v in res.headers.items():
+                if k.lower() in (
+                    "content-type",
+                    "location",
+                    "set-cookie",
+                    "cache-control",
+                ):
+                    self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = forward
+
+    Front.seen = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Front)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, Front.seen
+
+
+def gerrit_login(base, front, issuer, public):
+    """/login on the running Gerrit, on through Dex, then Gerrit's /oauth
+    callback. Returns (what went wrong or None, the account Gerrit made)."""
+    import http.cookiejar
+
+    host = urllib.parse.urlparse(public).netloc
+    cookies = {}
+    url = f"{base}/login/"
+    for _ in range(5):  # Gerrit's own hops (/login -> the provider)
+        status, headers, body = get_with_cookies(url, cookies, host)
+        if status not in (302, 303) or not headers["Location"].startswith(public):
+            break
+        url = base + headers["Location"].removeprefix(public.rstrip("/"))
+    if status not in (302, 303):
+        return f"Gerrit's {url} answered {status}: {body[:200]}", None
+    to_dex = headers["Location"]
+    if not to_dex.startswith(f"{front}/dex/auth?"):
+        return f"Gerrit sent the browser to {to_dex}", None
+    # Dex's side of it, in the browser: through the front, then Dex's own pages.
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        NoRedirect, urllib.request.HTTPCookieProcessor(jar)
+    )
+    url = to_dex
+    for _ in range(10):
+        status, headers, body = request(url, opener=opener)
+        if status not in (302, 303):
+            return f"Dex answered {status} at {url}: {body[:200]}", None
+        url = urllib.parse.urljoin(url, headers["Location"])
+        if not url.startswith((front, issuer)):
+            break
+    if not url.startswith(f"{public}oauth?"):
+        return f"the login ended at {url}", None
+    status, headers, body = get_with_cookies(
+        base + "/" + url.removeprefix(public), cookies, host
+    )
+    if status not in (302, 303) or "GerritAccount" not in cookies:
+        return (
+            f"Gerrit's /oauth answered {status} {sorted(cookies)}: {body[:300]}",
+            None,
+        )
+    status, _, body = get_with_cookies(f"{base}/accounts/self", cookies, host)
+    if status != 200:
+        return f"/accounts/self answered {status}: {body[:200]}", None
+    return None, json.loads(body.removeprefix(")]}'"))
+
+
+def gerrit_checks(issuer, secret, work):
+    container, image = app_container("gerrit.yaml", "gerrit")
+    paths, prefix = gerrit_route()
+    public = f"https://git.{SITE_HOST}/"
+    status, _, _ = request(f"{issuer}/dex/auth")
+    check(
+        "Dex itself has nothing under /dex (why Gerrit needs the route)",
+        status == 404,
+        str(status),
+    )
+    server, seen = start_front(issuer, paths, prefix)
+    front = f"http://127.0.0.1:{server.server_port}"
+    env = app_env(
+        container,
+        {"https://git.${SITE_HOST}/": public, "https://auth.${SITE_HOST}": front},
+        {("dex-clients", "gerrit"): secret},
+    )
+    ports = [p["containerPort"] for p in container["ports"]]
+    base = f"http://127.0.0.1:{ports[0]}"
+    logfile = work / "gerrit.log"
+    proc, stop = start_image(
+        image, "gerrit", env, ["/var/gerrit", "/tmp"], work, logfile.open("w")
+    )
+    try:
+        probe = container["readinessProbe"]["httpGet"]["path"]
+        if not wait_http(base + probe, proc, 420):
+            bad(
+                f"Gerrit's image starts and its readinessProbe answers: {logfile.read_text()[-3000:]}"
+            )
+            return
+        ok(f"Gerrit's image starts and its readinessProbe ({probe}) answers 200")
+        err, account = gerrit_login(base, front, issuer, public)
+        check(
+            "Gerrit (the pinned image) logs in through Dex",
+            err is None,
+            f"{err}\n{logfile.read_text()[-1500:]}",
+        )
+        if account is not None:
+            check(
+                "the Gerrit account is the Dex identity",
+                account.get("email") == OWNER,
+                str(account),
+            )
+        check(
+            "the plugin used exactly the paths the route matches",
+            {p for p in seen if p.startswith(prefix + "/")} == paths,
+            f"{sorted(set(seen))} vs {sorted(paths)}",
+        )
+    finally:
+        stop()
+        server.shutdown()
+        server.server_close()
+
+
 def main():
     work = pathlib.Path(tempfile.mkdtemp(prefix="dex-test-"))
     proc = None
@@ -477,6 +899,9 @@ def main():
             status == 403 and "__Host-fbot_session" not in cookies,
             f"{status} {cookies}",
         )
+
+        pomodoro_checks(issuer, client_secrets["pomodoro"], work)
+        gerrit_checks(issuer, client_secrets["gerrit"], work)
 
         tok, err = device_grant(
             issuer, "openid email offline_access audience:server:client_id:admin"
