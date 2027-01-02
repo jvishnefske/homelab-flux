@@ -160,6 +160,17 @@ function saveRequests(list) {
   fs.renameSync(tmp, REQUESTS_FILE);
 }
 
+// audit.log keeps who was refused, but only as a plain e-mail address: anything else the
+// identity provider sent is recorded as "unknown". The address is rebuilt from a fixed alphabet,
+// so no byte of the provider's answer is copied into the file as it came.
+const AUDIT_EMAIL = /^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,253}$/;
+const AUDIT_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789._%+-@';
+function auditIdentity(email) {
+  const text = String(email || '').toLowerCase();
+  if (!AUDIT_EMAIL.test(text)) return 'unknown';
+  return Array.from(text, (c) => AUDIT_ALPHABET[AUDIT_ALPHABET.indexOf(c)]).join('');
+}
+
 function audit(who, action, detail) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   try {
@@ -469,9 +480,8 @@ async function handleCallback(req, res, url) {
     }
     const email = (claims.email || '').toLowerCase();
     if (!OWNER_EMAIL || claims.email_verified !== true || email !== OWNER_EMAIL) {
-      // The provider's answer is not copied into audit.log: only why it was refused.
       const reason = claims.email_verified === true ? 'not the owner' : 'e-mail not verified';
-      audit('unknown', 'login_denied', { reason });
+      audit(auditIdentity(email), 'login_denied', { reason });
       return endCallback(res, 403, 'This account is not allowed to use the admin console.');
     }
     // From here the account is the configured owner, so that is what is recorded.
@@ -864,7 +874,7 @@ async function handleEnroll(req, res) {
     // cannot grow audit.log. A real token that is refused is worth an audit line.
     if (!claims || claims.active !== true)
       console.warn(`[admin] enroll refused from ${JSON.stringify(clientAddress(req))}: ${refusal}`);
-    else audit('unknown', 'enroll_denied', { reason: refusal });
+    else audit(auditIdentity(claims.email), 'enroll_denied', { reason: refusal });
     return json(res, 403, { error: refusal });
   }
   // enrollRefusal accepted only the owner's verified e-mail, so the owner is who this is.

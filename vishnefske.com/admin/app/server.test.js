@@ -1139,6 +1139,18 @@ test('enroll denials for inactive tokens go to the console only; refused real to
   assert.ok(logs.some((l) => l.includes('enroll refused from') && l.includes('not active')));
 });
 
+test('a refused token whose e-mail is not a plain address is audited as unknown', async () => {
+  const tag = crypto.randomBytes(4).toString('hex');
+  const odd = `odd-${tag}"\n{"forged":true}@example.test`;
+  assert.equal((await enroll(enrollToken({ email: odd }))).status, 403);
+  const audit = auditText();
+  assert.ok(!audit.includes(`odd-${tag}`));
+  assert.ok(!audit.includes('"forged"'));
+  const last = JSON.parse(audit.trim().split('\n').pop());
+  assert.equal(last.who, 'unknown');
+  assert.equal(last.action, 'enroll_denied');
+});
+
 test('bodies that are not a JSON object get 400 everywhere', { timeout: 10000 }, async () => {
   for (const body of ['null', '[]', '"x"', '7', '{bad']) {
     const signerHeaders = signer();
