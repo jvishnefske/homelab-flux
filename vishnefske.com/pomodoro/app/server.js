@@ -201,7 +201,7 @@ function makeSession(email) {
 
 function readSession(req) {
   const cookies = parseCookies(req);
-  const signed = cookies['pomodoro_session'];
+  const signed = cookies.get('pomodoro_session');
   const value = unsign(signed);
   if (!value) return null;
   try {
@@ -218,15 +218,17 @@ function isOwner(req) {
   return !!(s && s.email && s.email.toLowerCase() === OWNER_EMAIL);
 }
 
+// A Map, not a plain object: the names come from the client, and a name such as `__proto__`
+// must stay a cookie name instead of reaching an object's prototype.
 function parseCookies(req) {
   const header = req.headers.cookie || '';
-  const out = {};
+  const out = new Map();
   header.split(';').forEach((part) => {
     const i = part.indexOf('=');
     if (i < 0) return;
     // A malformed %-escape would throw; skip that cookie instead of failing the request.
     try {
-      out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+      out.set(part.slice(0, i).trim(), decodeURIComponent(part.slice(i + 1).trim()));
     } catch {
       /* ignore undecodable cookie */
     }
@@ -283,7 +285,7 @@ function readBody(req) {
 // The authorization request carries a random `state` (CSRF), an OIDC `nonce`
 // (binds the ID token to this login) and a PKCE S256 code challenge. All three
 // secrets live in one short-lived HMAC-signed, HttpOnly cookie.
-const STATE_COOKIE = 'oauth_state';
+const STATE_COOKIE = 'login_state';
 const STATE_TTL_MS = 10 * 60 * 1000;
 
 function randomToken(bytes = 32) {
@@ -327,7 +329,7 @@ function startLogin(res) {
 }
 
 function readLoginState(req) {
-  const value = unsign(parseCookies(req)[STATE_COOKIE]);
+  const value = unsign(parseCookies(req).get(STATE_COOKIE));
   if (!value) return null;
   try {
     const data = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));

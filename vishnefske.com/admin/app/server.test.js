@@ -216,7 +216,7 @@ async function login(patch = {}, at = base) {
   kc.idTokenPatch = patch;
   const start = await request('GET', '/login', { to: at });
   assert.equal(start.status, 302);
-  const state = cookieValue(start.cookies, 'admin_oauth_state');
+  const state = cookieValue(start.cookies, 'admin_login_state');
   assert.ok(state, 'login sets the state cookie');
   const atKc = await request('GET', start.headers.location, { to: start.headers.location });
   assert.equal(atKc.status, 302);
@@ -224,7 +224,7 @@ async function login(patch = {}, at = base) {
   assert.equal(cb.origin + cb.pathname, `${PUBLIC_URL}/auth/callback`);
   return request('GET', cb.pathname + cb.search, {
     to: at,
-    headers: { Cookie: `admin_oauth_state=${encodeURIComponent(state)}` },
+    headers: { Cookie: `admin_login_state=${encodeURIComponent(state)}` },
   });
 }
 
@@ -277,7 +277,8 @@ test.before(async () => {
     '-out',
     path.join(tmp, 'ca.crt'),
   );
-  openssl(
+  // The CSR comes back on stdout (no -out), straight into the requests below.
+  csrPem = openssl(
     'req',
     '-new',
     '-newkey',
@@ -289,10 +290,7 @@ test.before(async () => {
     '/CN=board',
     '-keyout',
     path.join(tmp, 'board.key'),
-    '-out',
-    path.join(tmp, 'board.csr'),
   );
-  csrPem = fs.readFileSync(path.join(tmp, 'board.csr'), 'utf8');
   const fakePki = path.join(tmp, 'mw-pki');
   fs.writeFileSync(
     fakePki,
@@ -384,7 +382,7 @@ test('login sends PKCE S256 and a nonce, and the happy path makes a session', as
   const cb = await login();
   assert.equal(cb.status, 302);
   assert.equal(cb.headers.location, '/');
-  assert.ok(clears(cb.cookies, 'admin_oauth_state'), 'state cookie cleared');
+  assert.ok(clears(cb.cookies, 'admin_login_state'), 'state cookie cleared');
   session = cookieValue(cb.cookies, 'admin_session');
   assert.ok(session);
   const me = await request('GET', '/api/me', { headers: owner() });
@@ -407,7 +405,7 @@ for (const [name, patch] of [
     const cb = await login(patch);
     assert.equal(cb.status, 403);
     assert.equal(cookieValue(cb.cookies, 'admin_session'), undefined);
-    assert.ok(clears(cb.cookies, 'admin_oauth_state'));
+    assert.ok(clears(cb.cookies, 'admin_login_state'));
   });
 }
 
@@ -421,7 +419,7 @@ test('login refuses an ID token whose payload is not a claims object', async () 
       const cb = await login();
       assert.equal(cb.status, 403, payload);
       assert.equal(cookieValue(cb.cookies, 'admin_session'), undefined);
-      assert.ok(clears(cb.cookies, 'admin_oauth_state'));
+      assert.ok(clears(cb.cookies, 'admin_login_state'));
       assert.deepEqual(app.decodeJwt(kc.idTokenRaw), {});
     }
   } finally {
@@ -457,15 +455,15 @@ test('login accepts an aud array that holds the client when azp is the client', 
 
 test('a callback with a forged state or no cookie is refused and clears the cookie', async () => {
   const start = await request('GET', '/login');
-  const state = cookieValue(start.cookies, 'admin_oauth_state');
+  const state = cookieValue(start.cookies, 'admin_login_state');
   const forged = await request('GET', '/auth/callback?code=x&state=forged', {
-    headers: { Cookie: `admin_oauth_state=${encodeURIComponent(state)}` },
+    headers: { Cookie: `admin_login_state=${encodeURIComponent(state)}` },
   });
   assert.equal(forged.status, 400);
-  assert.ok(clears(forged.cookies, 'admin_oauth_state'));
+  assert.ok(clears(forged.cookies, 'admin_login_state'));
   const none = await request('GET', '/auth/callback?code=x&state=y');
   assert.equal(none.status, 400);
-  assert.ok(clears(none.cookies, 'admin_oauth_state'));
+  assert.ok(clears(none.cookies, 'admin_login_state'));
 });
 
 // ---------------------------------------------------------------------------
@@ -475,11 +473,11 @@ test('a callback with a forged state or no cookie is refused and clears the cook
 // A login this browser started: the state Dex will echo, and the cookie that goes with it.
 async function startedLogin() {
   const start = await request('GET', '/login');
-  const value = cookieValue(start.cookies, 'admin_oauth_state');
+  const value = cookieValue(start.cookies, 'admin_login_state');
   assert.ok(value);
   return {
     state: new URL(start.headers.location).searchParams.get('state'),
-    headers: { Cookie: `admin_oauth_state=${encodeURIComponent(value)}` },
+    headers: { Cookie: `admin_login_state=${encodeURIComponent(value)}` },
   };
 }
 
@@ -497,7 +495,7 @@ test('a refused authorization request names the error code and clears the state 
   assert.equal(cb.headers['content-type'], 'text/plain');
   assert.match(cb.text, /invalid_scope/);
   assert.match(cb.text, /\/login/);
-  assert.ok(clears(cb.cookies, 'admin_oauth_state'));
+  assert.ok(clears(cb.cookies, 'admin_login_state'));
   assert.equal(cookieValue(cb.cookies, 'admin_session'), undefined);
   assert.ok(
     logs.some(
@@ -516,7 +514,7 @@ test('a cancelled sign-in gets its own line and 403', async () => {
   assert.equal(cb.status, 403);
   assert.match(cb.text, /cancelled or refused/);
   assert.match(cb.text, /access_denied/);
-  assert.ok(clears(cb.cookies, 'admin_oauth_state'));
+  assert.ok(clears(cb.cookies, 'admin_login_state'));
 });
 
 test('a refused request with a bad or missing state is still reported, and the state logged', async () => {
@@ -524,14 +522,14 @@ test('a refused request with a bad or missing state is still reported, and the s
   const forged = await errorCallback({ error: 'invalid_scope', state: 'forged' }, headers);
   assert.equal(forged.status, 400);
   assert.match(forged.text, /invalid_scope/);
-  assert.ok(clears(forged.cookies, 'admin_oauth_state'));
+  assert.ok(clears(forged.cookies, 'admin_login_state'));
   assert.ok(logs.some((l) => l.includes('invalid_scope') && l.includes('state did not match')));
 
   // No cookie at all (a bookmarked callback, or a redirect to a browser that never started one).
   const none = await errorCallback({ error: 'temporarily_unavailable', state: 'whatever' });
   assert.equal(none.status, 400);
   assert.match(none.text, /temporarily_unavailable/);
-  assert.ok(clears(none.cookies, 'admin_oauth_state'));
+  assert.ok(clears(none.cookies, 'admin_login_state'));
   assert.ok(logs.some((l) => l.includes('temporarily_unavailable') && l.includes('state missing')));
 
   // The cookie is there but Dex echoed no state.
@@ -556,7 +554,7 @@ test("an error value outside the specs' shape is never reflected", async () => {
     const cb = await errorCallback({ error: hostile, state }, headers);
     assert.equal(cb.status, 400, hostile.slice(0, 40));
     assert.equal(cb.text, generic, hostile.slice(0, 40));
-    assert.ok(clears(cb.cookies, 'admin_oauth_state'));
+    assert.ok(clears(cb.cookies, 'admin_login_state'));
     if (hostile) assert.ok(!logs.some((l) => l.includes(hostile)), `${hostile.slice(0, 40)} reached the log`);
   }
 });
@@ -566,7 +564,7 @@ test('without an error, a callback with no code still reports the login state', 
   const cb = await errorCallback({ state }, headers);
   assert.equal(cb.status, 400);
   assert.equal(cb.text, 'Invalid login state. Start again at /login.');
-  assert.ok(clears(cb.cookies, 'admin_oauth_state'));
+  assert.ok(clears(cb.cookies, 'admin_login_state'));
 });
 
 test('a failed token exchange is refused, clears the cookie and logs only the status', async () => {
@@ -574,7 +572,7 @@ test('a failed token exchange is refused, clears the cookie and logs only the st
   try {
     const cb = await login();
     assert.equal(cb.status, 502);
-    assert.ok(clears(cb.cookies, 'admin_oauth_state'));
+    assert.ok(clears(cb.cookies, 'admin_login_state'));
     assert.ok(logs.some((l) => l.includes('token exchange failed: HTTP 400')));
   } finally {
     kc.tokenFails = false;

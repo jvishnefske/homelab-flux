@@ -312,7 +312,8 @@ class Handler(BaseHTTPRequestHandler):
             auth_url = discover(cfg)["authorization_endpoint"]
         except (OSError, ValueError, KeyError) as exc:
             sys.stderr.write(f"discovery failed: {exc!r}\n")
-            return self.reply(502, "login is unavailable: the login provider did not answer\n")
+            self.reply(502, "login is unavailable: the login provider did not answer\n")
+            return
         state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
         pending = sign(
             cfg.key,
@@ -343,18 +344,21 @@ class Handler(BaseHTTPRequestHandler):
         state = (query.get("state") or [""])[0]
         code = (query.get("code") or [""])[0]
         if not pending or not code or not hmac.compare_digest(pending["state"], state):
-            return self.reply(400, "login failed: start again at /\n", {"Set-Cookie": done})
+            self.reply(400, "login failed: start again at /\n", {"Set-Cookie": done})
+            return
         try:
             tokens = exchange_code(cfg, code, pending["verifier"])
             claims = id_token_claims(tokens["id_token"])
         except (OSError, ValueError, KeyError, IndexError) as exc:
             sys.stderr.write(f"token exchange failed: {exc!r}\n")
-            return self.reply(502, "login failed: the login provider did not answer\n", {"Set-Cookie": done})
+            self.reply(502, "login failed: the login provider did not answer\n", {"Set-Cookie": done})
+            return
         why = check_id_token(cfg, claims, pending["nonce"])
         if why:
             sys.stderr.write(f"login refused: {why}\n")
             status = 403 if why in ("not the owner", "e-mail not verified") else 400
-            return self.reply(status, f"login refused: {why}\n", {"Set-Cookie": done})
+            self.reply(status, f"login refused: {why}\n", {"Set-Cookie": done})
+            return
         session = sign(
             cfg.key,
             {"email": cfg.owner_email, "exp": time.time() + cfg.session_ttl},
@@ -374,7 +378,8 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, http.client.HTTPException) as exc:
             conn.close()
             sys.stderr.write(f"backend unreachable: {exc!r}\n")
-            return self.reply(502, "the stream source is not reachable\n")
+            self.reply(502, "the stream source is not reachable\n")
+            return
         try:
             self.send_response(up.status)
             for name in PASS_HEADERS:

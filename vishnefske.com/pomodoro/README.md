@@ -96,7 +96,7 @@ The server's `post-receive` hook runs `docker compose up -d`, which creates the
 ### Login security
 
 The login uses the authorization code flow with **PKCE (S256)**, a random
-`state` and an OIDC `nonce`, all kept in a short-lived signed `oauth_state`
+`state` and an OIDC `nonce`, all kept in a short-lived signed `login_state`
 cookie that is cleared on every callback outcome. The ID token from the token
 endpoint must have `iss` = the configured issuer (`OIDC_ISSUER`), `aud`
 containing `OIDC_CLIENT_ID` (and `azp` equal to it when present; it may be

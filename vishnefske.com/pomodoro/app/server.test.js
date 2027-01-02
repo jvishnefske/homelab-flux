@@ -153,13 +153,13 @@ function isCleared(res, name) {
 async function login() {
   const start = await request(`${PUBLIC_URL}/login`);
   assert.strictEqual(start.status, 302);
-  const stateCookie = cookieValue(start, 'oauth_state');
-  assert.ok(stateCookie, 'login sets the oauth_state cookie');
+  const stateCookie = cookieValue(start, 'login_state');
+  assert.ok(stateCookie, 'login sets the login_state cookie');
   const authUrl = new URL(start.headers.location);
   const atKc = await request(authUrl.toString());
   assert.strictEqual(atKc.status, 302);
   const callbackUrl = atKc.headers.location;
-  const cb = await request(callbackUrl, { headers: { Cookie: `oauth_state=${stateCookie}` } });
+  const cb = await request(callbackUrl, { headers: { Cookie: `login_state=${stateCookie}` } });
   return { start, authUrl, callbackUrl, stateCookie, cb };
 }
 
@@ -209,7 +209,7 @@ test('happy path: PKCE S256 + nonce, owner gets a session', async () => {
   assert.ok(session, 'session cookie set');
   assert.match(session, /HttpOnly/);
   assert.match(session, /SameSite=Lax/);
-  assert.ok(isCleared(cb, 'oauth_state'), 'state cookie cleared on success');
+  assert.ok(isCleared(cb, 'login_state'), 'state cookie cleared on success');
 
   const app = await request(`${PUBLIC_URL}/app`, {
     headers: { Cookie: `pomodoro_session=${cookieValue(cb, 'pomodoro_session')}` },
@@ -252,7 +252,7 @@ for (const [name, fn] of refusals) {
     const { cb } = await login();
     assert.strictEqual(cb.status, 403);
     assert.strictEqual(cookieValue(cb, 'pomodoro_session'), undefined, 'no session issued');
-    assert.ok(isCleared(cb, 'oauth_state'), 'state cookie cleared');
+    assert.ok(isCleared(cb, 'login_state'), 'state cookie cleared');
   });
 }
 
@@ -265,39 +265,39 @@ test('aud array containing the client with matching azp is accepted', async () =
 
 test('denial at Dex (error=access_denied) clears the state cookie', async () => {
   const start = await request(`${PUBLIC_URL}/login`);
-  const stateCookie = cookieValue(start, 'oauth_state');
+  const stateCookie = cookieValue(start, 'login_state');
   const state = new URL(start.headers.location).searchParams.get('state');
   const cb = await request(
     `${PUBLIC_URL}/auth/callback?error=access_denied&state=${encodeURIComponent(state)}`,
-    { headers: { Cookie: `oauth_state=${stateCookie}` } },
+    { headers: { Cookie: `login_state=${stateCookie}` } },
   );
   assert.strictEqual(cb.status, 403);
-  assert.ok(isCleared(cb, 'oauth_state'));
+  assert.ok(isCleared(cb, 'login_state'));
   assert.strictEqual(cookieValue(cb, 'pomodoro_session'), undefined);
 });
 
 test('state mismatch or missing state cookie is refused and clears the cookie', async () => {
   const start = await request(`${PUBLIC_URL}/login`);
-  const stateCookie = cookieValue(start, 'oauth_state');
+  const stateCookie = cookieValue(start, 'login_state');
   const bad = await request(`${PUBLIC_URL}/auth/callback?code=x&state=wrong`, {
-    headers: { Cookie: `oauth_state=${stateCookie}` },
+    headers: { Cookie: `login_state=${stateCookie}` },
   });
   assert.strictEqual(bad.status, 400);
-  assert.ok(isCleared(bad, 'oauth_state'));
+  assert.ok(isCleared(bad, 'login_state'));
   const none = await request(`${PUBLIC_URL}/auth/callback?code=x&state=wrong`);
   assert.strictEqual(none.status, 400);
-  assert.ok(isCleared(none, 'oauth_state'));
+  assert.ok(isCleared(none, 'login_state'));
 });
 
 test('token endpoint error is refused and clears the state cookie', async () => {
   const start = await request(`${PUBLIC_URL}/login`);
-  const stateCookie = cookieValue(start, 'oauth_state');
+  const stateCookie = cookieValue(start, 'login_state');
   const state = new URL(start.headers.location).searchParams.get('state');
   const cb = await request(`${PUBLIC_URL}/auth/callback?code=unknown&state=${encodeURIComponent(state)}`, {
-    headers: { Cookie: `oauth_state=${stateCookie}` },
+    headers: { Cookie: `login_state=${stateCookie}` },
   });
   assert.strictEqual(cb.status, 502);
-  assert.ok(isCleared(cb, 'oauth_state'));
+  assert.ok(isCleared(cb, 'login_state'));
 });
 
 test('POST /logout from the same origin signs out', async () => {
@@ -408,10 +408,10 @@ test('POST /api/timer refuses cross-site or non-JSON requests even with the owne
 
 test('a callback with a valid state but no code is refused and sets no session', async () => {
   const start = await request(`${PUBLIC_URL}/login`);
-  const stateCookie = cookieValue(start, 'oauth_state');
+  const stateCookie = cookieValue(start, 'login_state');
   const state = new URL(start.headers.location).searchParams.get('state');
   const cb = await request(`${PUBLIC_URL}/auth/callback?state=${encodeURIComponent(state)}`, {
-    headers: { Cookie: `oauth_state=${stateCookie}` },
+    headers: { Cookie: `login_state=${stateCookie}` },
   });
   assert.strictEqual(cb.status, 400);
   assert.match(cb.body, /Missing authorization code/);
@@ -499,12 +499,12 @@ function startApp(port, env) {
 async function loginAt(base) {
   const start = await request(`${base}/login`);
   assert.strictEqual(start.status, 302);
-  const stateCookie = cookieValue(start, 'oauth_state');
+  const stateCookie = cookieValue(start, 'login_state');
   const authUrl = new URL(start.headers.location);
   const atProvider = await request(authUrl.toString());
   assert.strictEqual(atProvider.status, 302);
   const cb = await request(atProvider.headers.location, {
-    headers: { Cookie: `oauth_state=${stateCookie}` },
+    headers: { Cookie: `login_state=${stateCookie}` },
   });
   return { authUrl, cb };
 }

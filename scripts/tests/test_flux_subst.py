@@ -76,6 +76,33 @@ def test_kustomizations_lists_flux_ones_only(tmp_path, capsys):
     assert capsys.readouterr().out == "apps\t./apps\t1\ninfra\t./infrastructure\t0\n"
 
 
+def test_kustomizations_matches_the_api_group_exactly(tmp_path, capsys):
+    # Only the group before the "/" counts: a look-alike group or a group that merely
+    # contains Flux's is not a Flux Kustomization.
+    (tmp_path / "ks.yaml").write_text(
+        textwrap.dedent(
+            """\
+            apiVersion: example.com/kustomize.toolkit.fluxcd.io/v1
+            kind: Kustomization
+            metadata: {name: nested}
+            spec: {path: ./nested}
+            ---
+            apiVersion: kustomize.toolkit.fluxcd.io.example.com/v1
+            kind: Kustomization
+            metadata: {name: lookalike}
+            spec: {path: ./lookalike}
+            ---
+            apiVersion: kustomize.toolkit.fluxcd.io/v1beta2
+            kind: Kustomization
+            metadata: {name: flux}
+            spec: {path: ./flux}
+            """
+        )
+    )
+    fs.kustomizations(str(tmp_path))
+    assert capsys.readouterr().out == "flux\t./flux\t0\n"
+
+
 def test_generate_writes_the_kustomization_flux_would(tmp_path):
     (tmp_path / "a.yaml").write_text("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n")
     (tmp_path / "values.yaml").write_text("replicas: 2\n")
