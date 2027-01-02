@@ -478,7 +478,7 @@ def start_image(image, name, env, writable, work, log):
         try:
             os.killpg(proc.pid, signal.SIGTERM)
         except ProcessLookupError:
-            pass
+            pass  # the process group has already exited: nothing left to stop
         try:
             proc.wait(30)
         except subprocess.TimeoutExpired:
@@ -495,7 +495,7 @@ def wait_http(url, proc, seconds):
             if request(url)[0] == 200:
                 return True
         except OSError:
-            pass
+            pass  # not listening yet: poll again until the deadline
         time.sleep(0.5)
     return False
 
@@ -605,6 +605,11 @@ def gerrit_route():
     return set(re.findall(r"Path\(`([^`]+)`\)", rule["match"])), prefix
 
 
+# An origin-form request target: an absolute path (never "//", which names a host) with an
+# optional query, in the characters RFC 3986 allows there.
+ORIGIN_FORM = re.compile(r"/(?!/)[A-Za-z0-9\-._~!$&'()*+,;=:@%/]*(\?[A-Za-z0-9\-._~!$&'()*+,;=:@%/?]*)?")
+
+
 def start_front(dex, paths, prefix):
     """auth.<site> as Traefik serves it: everything goes to Dex unchanged
     (Ingress dex), except `paths`, which lose `prefix` first (gerrit-dex)."""
@@ -614,10 +619,16 @@ def start_front(dex, paths, prefix):
             pass
 
         def forward(self):
-            path, _, query = self.path.partition("?")
+            target = self.path
+            if not ORIGIN_FORM.fullmatch(target):
+                # Only an origin-form request target (RFC 9112 3.2.1) goes on to Dex, so a
+                # request can never make this front reach another host.
+                self.send_error(400, "bad request target")
+                return
+            path, _, query = target.partition("?")
+            self.seen.append(path)
             if path in paths:
                 path = path.removeprefix(prefix)
-            self.seen.append(self.path.partition("?")[0])
             length = int(self.headers.get("Content-Length") or 0)
             req = urllib.request.Request(
                 dex + path + ("?" + query if query else ""),

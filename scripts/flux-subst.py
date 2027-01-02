@@ -33,6 +33,7 @@ import sys
 import yaml
 
 DISABLED = "kustomize.toolkit.fluxcd.io/substitute"
+FLUX_KUSTOMIZE_GROUP = "kustomize.toolkit.fluxcd.io"  # apiVersion is <group>/<version>
 VAR = re.compile(r"(\$?)\$\{([A-Za-z_]\w*)(?::?[=-]([^}]*))?\}", re.ASCII)
 KUSTOMIZATION_FILES = ("kustomization.yaml", "kustomization.yml", "Kustomization")
 
@@ -48,9 +49,8 @@ def kustomizations(d):
     for path in yaml_files(d):
         with open(path) as f:
             for doc in yaml.safe_load_all(f):
-                if (doc or {}).get("kind") == "Kustomization" and str(
-                    doc.get("apiVersion", "")
-                ).startswith("kustomize.toolkit.fluxcd.io/"):
+                group = str((doc or {}).get("apiVersion", "")).partition("/")[0]
+                if (doc or {}).get("kind") == "Kustomization" and group == FLUX_KUSTOMIZE_GROUP:
                     spec = doc["spec"]
                     sub = 1 if spec.get("postBuild", {}).get("substituteFrom") else 0
                     print(f"{doc['metadata']['name']}\t{spec['path']}\t{sub}")

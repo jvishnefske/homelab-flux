@@ -96,7 +96,7 @@ def fuzz_structure(der):
     try:
         signer.der_items(der)
     except signer.Rejected:
-        pass
+        pass  # refusing malformed DER is a correct outcome; only a crash is a finding here
     try:
         signer.check_structure(der, IDENTITY)
     except signer.Rejected:

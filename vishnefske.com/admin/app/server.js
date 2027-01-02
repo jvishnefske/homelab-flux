@@ -160,6 +160,17 @@ function saveRequests(list) {
   fs.renameSync(tmp, REQUESTS_FILE);
 }
 
+// audit.log keeps who was refused, but only as a plain e-mail address: anything else the
+// identity provider sent is recorded as "unknown". The address is rebuilt from a fixed alphabet,
+// so no byte of the provider's answer is copied into the file as it came.
+const AUDIT_EMAIL = /^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,253}$/;
+const AUDIT_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789._%+-@';
+function auditIdentity(email) {
+  const text = String(email || '').toLowerCase();
+  if (!AUDIT_EMAIL.test(text)) return 'unknown';
+  return Array.from(text, (c) => AUDIT_ALPHABET[AUDIT_ALPHABET.indexOf(c)]).join('');
+}
+
 function audit(who, action, detail) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   try {
@@ -208,13 +219,15 @@ function unsign(signed) {
   return value;
 }
 
+// A Map, not a plain object: the names come from the client, and a name such as `__proto__`
+// must stay a cookie name instead of reaching an object's prototype.
 function parseCookies(req) {
-  const out = {};
+  const out = new Map();
   for (const part of (req.headers.cookie || '').split(';')) {
     const idx = part.indexOf('=');
     if (idx < 0) continue;
     try {
-      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+      out.set(part.slice(0, idx).trim(), decodeURIComponent(part.slice(idx + 1).trim()));
     } catch {
       /* ignore undecodable cookie */
     }
@@ -242,7 +255,7 @@ function makeSession(email) {
 }
 
 function readSession(req) {
-  const value = unsign(parseCookies(req).admin_session);
+  const value = unsign(parseCookies(req).get('admin_session'));
   if (!value) return null;
   try {
     const s = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
@@ -254,7 +267,7 @@ function readSession(req) {
 
 function currentOwner(req) {
   const s = readSession(req);
-  return s && OWNER_EMAIL && s.email === OWNER_EMAIL ? s.email : null;
+  return s && OWNER_EMAIL && s.email === OWNER_EMAIL ? OWNER_EMAIL : null;
 }
 
 function bearerOk(req, expected) {
@@ -314,7 +327,7 @@ function readBody(req, limit) {
 // ---------------------------------------------------------------------------
 
 const LOGIN_STATE_TTL_MS = 10 * 60 * 1000;
-const CLEAR_STATE = cookie('admin_oauth_state', '', 0);
+const CLEAR_STATE = cookie('admin_login_state', '', 0);
 
 // The state cookie carries everything the callback must match: state (CSRF), the PKCE
 // verifier (the code is useless without it) and the nonce (binds the ID token to this login).
@@ -339,7 +352,7 @@ function startLogin(res) {
   send(res, 302, '', {
     Location: `${OIDC_AUTH_URL}?${params}`,
     'Set-Cookie': cookie(
-      'admin_oauth_state',
+      'admin_login_state',
       sign(Buffer.from(JSON.stringify(login)).toString('base64url')),
       LOGIN_STATE_TTL_MS,
     ),
@@ -347,7 +360,7 @@ function startLogin(res) {
 }
 
 function readLoginState(req) {
-  const value = unsign(parseCookies(req).admin_oauth_state);
+  const value = unsign(parseCookies(req).get('admin_login_state'));
   if (!value) return null;
   try {
     const s = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
@@ -382,7 +395,7 @@ function idTokenRefusal(c, nonce) {
   return null;
 }
 
-function loginFail(res, status, text) {
+function endCallback(res, status, text) {
   // Every callback outcome clears the one-time state cookie.
   return send(res, status, text, { 'Content-Type': 'text/plain', 'Set-Cookie': CLEAR_STATE });
 }
@@ -431,10 +444,10 @@ async function handleCallback(req, res, url) {
     console.warn(
       `[admin] login refused by the identity provider: ${refusal.code} (state ${matched === null ? 'missing' : matched ? 'matched' : 'did not match'})`,
     );
-    return loginFail(res, refusal.status, refusal.text);
+    return endCallback(res, refusal.status, refusal.text);
   }
   if (!code || !returnedState || !login || returnedState !== login.state) {
-    return loginFail(res, 400, 'Invalid login state. Start again at /login.');
+    return endCallback(res, 400, 'Invalid login state. Start again at /login.');
   }
   try {
     const tokenResp = await fetch(OIDC_TOKEN_URL, {
@@ -453,27 +466,33 @@ async function handleCallback(req, res, url) {
     if (!tokenResp.ok) {
       // Only the status: the body is the provider's, and is not ours to copy into logs.
       console.error(`[admin] token exchange failed: HTTP ${tokenResp.status}`);
-      return loginFail(res, 502, 'Could not complete login with the identity provider.');
+      return endCallback(res, 502, 'Could not complete login with the identity provider.');
     }
     const claims = decodeJwt((await tokenResp.json()).id_token || '');
     const refusal = idTokenRefusal(claims, login.nonce);
     if (refusal) {
       audit('unknown', 'login_rejected', { reason: refusal });
-      return loginFail(res, 403, 'The sign-in provider returned an ID token that does not match this login.');
+      return endCallback(
+        res,
+        403,
+        'The sign-in provider returned an ID token that does not match this login.',
+      );
     }
     const email = (claims.email || '').toLowerCase();
     if (!OWNER_EMAIL || claims.email_verified !== true || email !== OWNER_EMAIL) {
-      audit(email || 'unknown', 'login_denied', {});
-      return loginFail(res, 403, 'This account is not allowed to use the admin console.');
+      const reason = claims.email_verified === true ? 'not the owner' : 'e-mail not verified';
+      audit(auditIdentity(email), 'login_denied', { reason });
+      return endCallback(res, 403, 'This account is not allowed to use the admin console.');
     }
-    audit(email, 'login', {});
+    // From here the account is the configured owner, so that is what is recorded.
+    audit(OWNER_EMAIL, 'login', {});
     return send(res, 302, '', {
       Location: '/',
-      'Set-Cookie': [cookie('admin_session', makeSession(email), SESSION_TTL_MS), CLEAR_STATE],
+      'Set-Cookie': [cookie('admin_session', makeSession(OWNER_EMAIL), SESSION_TTL_MS), CLEAR_STATE],
     });
   } catch (err) {
     console.error('[admin] callback error:', err.message);
-    return loginFail(res, 500, 'Unexpected error during login.');
+    return endCallback(res, 500, 'Unexpected error during login.');
   }
 }
 
@@ -854,11 +873,12 @@ async function handleEnroll(req, res) {
     // Anyone can send an inactive or made-up token; those go to the console log only, so they
     // cannot grow audit.log. A real token that is refused is worth an audit line.
     if (!claims || claims.active !== true)
-      console.warn(`[admin] enroll refused from ${clientAddress(req)}: ${refusal}`);
-    else audit(String(claims.email || 'unknown'), 'enroll_denied', { reason: refusal });
+      console.warn(`[admin] enroll refused from ${JSON.stringify(clientAddress(req))}: ${refusal}`);
+    else audit(auditIdentity(claims.email), 'enroll_denied', { reason: refusal });
     return json(res, 403, { error: refusal });
   }
-  const who = String(claims.email).toLowerCase();
+  // enrollRefusal accepted only the owner's verified e-mail, so the owner is who this is.
+  const who = OWNER_EMAIL;
   const body = await readJson(req, res, MAX_BODY);
   if (body === undefined) return undefined;
   const plan = enrollPlan(body);

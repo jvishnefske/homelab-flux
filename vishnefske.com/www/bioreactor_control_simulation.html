@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Equus Bioreactor Control</title>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@3.9.1/dist/chart.min.js" integrity="sha384-9MhbyIRcBVQiiC7FSd7T38oJNj2Zh+EfxS7/vjhBi4OOT78NlHSnzM31EZRWR1LZ" crossorigin="anonymous"></script>
     <script type="module">
         import { connect, StringCodec, JSONCodec } from 'https://cdn.jsdelivr.net/npm/@nats-io/nats-core@3.1.0/+esm';
         window.natsCore = { connect, StringCodec, JSONCodec };
@@ -1124,10 +1124,12 @@
         document.addEventListener('DOMContentLoaded', () => {
             const app = new BioreactorApp();
             
-            // Initialize modules
-            const physicalModels = new PhysicalModelsModule(app);
-            const controlProcedures = new ControlProceduresModule(app);
-            const batchMonitoring = new BatchMonitoringModule(app);
+            // Initialize modules; the app keeps them, so they stay reachable for debugging
+            app.modules = {
+                physicalModels: new PhysicalModelsModule(app),
+                controlProcedures: new ControlProceduresModule(app),
+                batchMonitoring: new BatchMonitoringModule(app),
+            };
             
             // Make app globally available for debugging
             window.bioreactorApp = app;

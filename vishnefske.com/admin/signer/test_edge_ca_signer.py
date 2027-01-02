@@ -113,13 +113,17 @@ class FakeConsole:
             def do_GET(self):
                 if console.redirect_to:
                     self.send_response(302)
-                    self.send_header("Location", console.redirect_to + self.path)
+                    # http.server already refuses a request line with a line break in it;
+                    # strip any anyway so the fake can never split its own headers.
+                    location = (console.redirect_to + self.path).replace("\r", "").replace("\n", "")
+                    self.send_header("Location", location)
                     self.send_header("Content-Length", "0")
-                    return self.end_headers()
+                    self.end_headers()
+                    return
                 if not self.authorized():
                     return
                 if self.path == "/api/signer/pending":
-                    return self.reply(
+                    self.reply(
                         200,
                         [
                             {"rid": rid, "identity": r["identity"]}
@@ -127,6 +131,7 @@ class FakeConsole:
                             if r["status"] == "pending"
                         ],
                     )
+                    return
                 self.reply(404, {})
 
             def do_POST(self):
@@ -135,26 +140,32 @@ class FakeConsole:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 r = console.requests.get(body.get("rid"))
                 if r is None:
-                    return self.reply(404, {"error": "no request"})
+                    self.reply(404, {"error": "no request"})
+                    return
                 if self.path == "/api/signer/claim":
                     if r["status"] != "pending" or console.refuse_claims:
-                        return self.reply(409, {"error": "not pending"})
+                        self.reply(409, {"error": "not pending"})
+                        return
                     r["status"] = "signing"
                     console.event(f"claim {body['rid']}")
-                    return self.reply(
+                    self.reply(
                         200, {"rid": body["rid"], "identity": r["identity"], "csr": r["csr"]}
                     )
+                    return
                 if self.path == "/api/signer/result":
                     if console.fail_results:
                         console.fail_results -= 1
-                        return self.reply(503, {"error": "unavailable"})
+                        self.reply(503, {"error": "unavailable"})
+                        return
                     if r["status"] != "signing":
                         same = r["status"] == body["status"] and r.get("serial") == body.get(
                             "serial"
                         )
-                        return self.reply(200 if same else 409, {})
+                        self.reply(200 if same else 409, {})
+                        return
                     if body["status"] not in ("issued", "failed"):
-                        return self.reply(400, {"error": "bad status"})
+                        self.reply(400, {"error": "bad status"})
+                        return
                     r.update(
                         status=body["status"],
                         serial=body.get("serial"),
@@ -163,7 +174,8 @@ class FakeConsole:
                         note=body.get("note"),
                     )
                     console.event(f"result {body['rid']} {body['status']}")
-                    return self.reply(200, {"status": r["status"]})
+                    self.reply(200, {"status": r["status"]})
+                    return
                 self.reply(404, {})
 
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -219,7 +231,7 @@ openssl x509 -req -in "$3" -CA '{self.keys.ca_crt}' -CAkey '{self.keys.ca_key}' 
 echo "device $2 until tomorrow"
 [ "$mode" != sync-fail ] || {{ echo "kubectl: connection refused" >&2; exit 1; }}
 """)
-        os.chmod(self.edge_ca, 0o755)
+        os.chmod(self.edge_ca, 0o700)
         # The real wrapper, with its root-owned constants pointed here.
         with open(os.path.join(HERE, "edge-ca-issue-device")) as f:
             text = f.read()
@@ -235,7 +247,7 @@ echo "device $2 until tomorrow"
         self.wrapper = os.path.join(self.dir, "edge-ca-issue-device")
         with open(self.wrapper, "w") as f:
             f.write(text)
-        os.chmod(self.wrapper, 0o755)
+        os.chmod(self.wrapper, 0o700)
 
         self.console = FakeConsole(self.events)
         self.addCleanup(self.console.close)

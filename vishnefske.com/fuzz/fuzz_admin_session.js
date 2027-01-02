@@ -26,19 +26,20 @@ function checkVerified(raw, what) {
 function checkCookieHeader(header) {
   const req = { headers: { cookie: header } };
   const cookies = admin.parseCookies(req);
-  for (const [k, v] of Object.entries(cookies)) {
+  if (!(cookies instanceof Map)) fail('parseCookies did not return a Map');
+  for (const [k, v] of cookies) {
     if (typeof v !== 'string') fail('a cookie value is not a string');
     if (k !== k.trim() || k.includes(';') || k.includes('=')) fail(`bad cookie name ${JSON.stringify(k)}`);
   }
   const now = Date.now();
   const session = admin.readSession(req);
   if (session !== null) {
-    checkVerified(cookies.admin_session, 'readSession');
+    checkVerified(cookies.get('admin_session'), 'readSession');
     if (!(session.exp > now)) fail('readSession returned an expired session');
   }
   const login = admin.readLoginState(req);
   if (login !== null) {
-    checkVerified(cookies.admin_oauth_state, 'readLoginState');
+    checkVerified(cookies.get('admin_login_state'), 'readLoginState');
     if (!(login.exp > now && login.state && login.verifier && login.nonce)) fail('incomplete login state');
   }
 }
