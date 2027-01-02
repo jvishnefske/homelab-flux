@@ -1,8 +1,17 @@
 # Gerrit (git.${SITE_HOST}), OAuth login through Dex (auth.${SITE_HOST}) via the
 # oauth plugin's dex provider (DEX_URL; client `gerrit`, secret from dex-clients).
-# Needs a vishnefske/gerrit image built from vishnefske.com with DEX_URL
-# support (vishnefske.com PR #11, or this repo's vishnefske.com/): the
-# entrypoint refuses to start without DEX_URL.
+# The image is the published one (publish-vishnefske-images.yml builds it
+# from vishnefske.com/ on main, cosign-signed), pinned by digest and pulled
+# by the node: nothing has to be preloaded. Its entrypoint refuses to start
+# without DEX_URL. To move to a newer build, take the tag and digest from
+# that workflow's run and change them here.
+#
+# The plugin's dex provider has Dex's paths built in as <DEX_URL>/dex/auth
+# and <DEX_URL>/dex/token. Dex here serves its issuer at the root of
+# auth.${SITE_HOST}, where those are 404s, so the IngressRoute at the end of
+# this file answers exactly those two paths and strips the /dex before Dex
+# sees them. apps/vishnefske/dex-test.py logs in to the pinned image through
+# the real Dex with that route applied.
 # Gerrit is Wyse-only (not on the edge). It keeps its data in NoteDb on the
 # site volume; it doesn't use the postgres database.
 apiVersion: v1
@@ -35,8 +44,8 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: gerrit
-          image: vishnefske/gerrit:set-in-kustomization
-          imagePullPolicy: Never
+          image: ghcr.io/jvishnefske/vishnefske-gerrit:c48c05d@sha256:87c334d1ef509effbc3edc482e13c9f62d568a0d0c25688e2ce6fe8718482508
+          imagePullPolicy: IfNotPresent
           env:
             - { name: CANONICAL_WEB_URL, value: "https://git.${SITE_HOST}/" }
             - { name: DEX_URL, value: "https://auth.${SITE_HOST}" }
@@ -93,3 +102,29 @@ spec:
           - path: /
             pathType: Prefix
             backend: { service: { name: gerrit, port: { name: http } } }
+---
+# Gerrit's oauth plugin asks Dex for /dex/auth (the browser) and /dex/token
+# (Gerrit itself, through CoreDNS's override of auth.${SITE_HOST}).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: gerrit-dex-prefix
+spec:
+  stripPrefix:
+    prefixes: [/dex]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: gerrit-dex
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: Host(`auth.${SITE_HOST}`) && (Path(`/dex/auth`) || Path(`/dex/token`))
+      priority: 1000
+      middlewares: [{ name: gerrit-dex-prefix }]
+      services: [{ name: dex, port: 80 }]
+  # The certificate cert-manager issues for the Ingress `dex`.
+  tls:
+    secretName: dex-tls

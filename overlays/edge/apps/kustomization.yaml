@@ -50,7 +50,7 @@ patches:
       apiVersion: batch/v1
       kind: Job
       metadata: { name: any }
-  - target: { kind: Middleware, name: "^(grafana-frame|pond-.*)$" }
+  - target: { kind: Middleware, name: "^(gerrit-dex-prefix|grafana-frame|pond-.*)$" }
     patch: |-
       $patch: delete
       apiVersion: traefik.io/v1alpha1
@@ -79,6 +79,12 @@ patches:
       $patch: delete
       apiVersion: networking.k8s.io/v1
       kind: Ingress
+      metadata: { name: any }
+  - target: { kind: IngressRoute, name: "^gerrit-dex$" }
+    patch: |-
+      $patch: delete
+      apiVersion: traefik.io/v1alpha1
+      kind: IngressRoute
       metadata: { name: any }
   - target: { kind: EndpointSlice, name: "^fbot-source-1$" }
     patch: |-

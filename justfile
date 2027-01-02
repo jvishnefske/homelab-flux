@@ -75,5 +75,8 @@ publish-status:
 # dex.yaml's config run for real against the Dex binary it pins (mock
 # connector instead of GitHub; apps/vishnefske/dex-test.py, CI job dex).
 # Needs python3 with PyYAML and crane, or DEX_BIN pointing at a dex binary.
+# It also logs in to the pinned pomodoro and gerrit images: under docker if
+# its daemon runs, else from a crane export in a user namespace (port 8080
+# must be free for Gerrit; about two minutes).
 dex-test:
     python3 apps/vishnefske/dex-test.py

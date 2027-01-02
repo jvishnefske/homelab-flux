@@ -212,6 +212,14 @@ the same way in their own repos, carry those repos' revisions and reach the
 nodes by the same route. A node that is not a NixOS slot image has to import
 them by hand: [overlays/edge/apps/README.md](overlays/edge/apps/README.md).
 
+`pomodoro` and `gerrit` are the exception on the full cluster: `pomodoro.yaml`
+and `gerrit.yaml` name the published images
+(`ghcr.io/jvishnefske/vishnefske-pomodoro`, `-gerrit`; built from
+`vishnefske.com/` here by `publish-vishnefske-images.yml`, cosign-signed) by
+tag and digest with `imagePullPolicy: IfNotPresent`, so the node pulls them
+and they have no `images:` entry. `deploy-site.sh` stops on an image name
+`images:` does not list, so the NixOS config must not preload those two.
+
 The edge overlay (`overlays/edge/apps`) patches `site`
 (`ghcr.io/jvishnefske/vishnefske-site`), `admin`
 (`ghcr.io/jvishnefske/vishnefske-admin`) and `aluda`
